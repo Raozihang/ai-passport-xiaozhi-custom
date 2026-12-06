@@ -339,6 +339,14 @@ void ui_games_open(ui_games_id_t game, unsigned best, ui_games_exit_cb_t exit, v
 }
 void ui_games_key(ui_games_key_t key) { ++game_keys; last_game_key = key; }
 void ui_games_pause_for_sleep(void) { ++games_sleep_pauses; }
+static unsigned mg_opened, mg_keys, mg_sleep_pauses;
+static ui_mg_key_t last_mg_key;
+void ui_minigames_set_result_cb(ui_minigames_result_cb_t cb, void *user) { (void)cb; (void)user; }
+void ui_minigames_open(unsigned best, ui_minigames_exit_cb_t exit, void *user) {
+    (void)best; (void)exit; (void)user; ++mg_opened;
+}
+void ui_minigames_key(ui_mg_key_t key) { ++mg_keys; last_mg_key = key; }
+void ui_minigames_pause_for_sleep(void) { ++mg_sleep_pauses; }
 static void home(void *user) { (void)user; home_exits++; }
 static void pump(void) { if (!setjmp(idle)) worker_task(NULL); }
 static void steps(unsigned count) { empty_steps = count; pump(); }
@@ -779,6 +787,30 @@ static void mini_game_routing(void) {
     assert(!app_plays_prepare_sleep()); steps(1);
     assert(games_sleep_pauses == 1);
     app_plays_cancel_sleep();
+    // 「更多游戏」合集:同一套六键映射,外加长按上/下=游戏内附加动作。
+    reset_app(); child_exited(NULL); pump();
+    mg_opened = mg_keys = 0;
+    assert(choose(UI_PLAY_MORE, NULL)); pump();
+    assert(mg_opened == 1 && atomic_load(&active) == UI_PLAY_MORE);
+    key(fake_ms, 0, HAL_BTN_PRESS); assert(mg_keys == 0);
+    key(fake_ms + 60, 0, HAL_BTN_RELEASE); assert(mg_keys == 0);
+    key(fake_ms + 260, 0, HAL_BTN_CLICK);
+    assert(mg_keys == 1 && last_mg_key == UI_MG_KEY_UP);
+    key(fake_ms + 400, 1, HAL_BTN_PRESS); key(fake_ms + 60, 1, HAL_BTN_RELEASE);
+    key(fake_ms + 120, 1, HAL_BTN_PRESS); key(fake_ms + 170, 1, HAL_BTN_RELEASE);
+    key(fake_ms + 400, 1, HAL_BTN_DOUBLE);
+    assert(mg_keys == 2 && last_mg_key == UI_MG_KEY_RIGHT);
+    key(fake_ms + 400, 0, HAL_BTN_PRESS); key(fake_ms + 900, 0, HAL_BTN_LONG);
+    assert(mg_keys == 3 && last_mg_key == UI_MG_KEY_UP_HOLD);
+    key(fake_ms + 400, 2, HAL_BTN_PRESS); key(fake_ms + 900, 2, HAL_BTN_LONG);
+    assert(mg_keys == 4 && last_mg_key == UI_MG_KEY_BACK);
+    child_exited(NULL); pump();
+    assert(atomic_load(&active) == PLAY_MENU);
+    mg_sleep_pauses = 0;
+    assert(!app_plays_prepare_sleep()); steps(1);
+    assert(mg_sleep_pauses == 1);
+    app_plays_cancel_sleep();
+    reset_app(); child_exited(NULL); pump();
 }
 static void voice_exit_waits_for_radio_restore(void) {
     reset_app(); child_exited(NULL); pump(); assert(launch(UI_PLAY_XIAOZHI));

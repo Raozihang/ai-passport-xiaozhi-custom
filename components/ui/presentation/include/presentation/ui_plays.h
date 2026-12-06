@@ -3,7 +3,7 @@
 #include "services/answer_session.h"
 
 typedef enum { UI_PLAY_ANSWER, UI_PLAY_CLICKER, UI_PLAY_DODGE, UI_PLAY_XIAOZHI, UI_PLAY_CONNECT,
-               UI_PLAY_SNAKE, UI_PLAY_2048, UI_PLAY_ADS } ui_play_id_t;
+               UI_PLAY_SNAKE, UI_PLAY_2048, UI_PLAY_MORE, UI_PLAY_ADS } ui_play_id_t;
 typedef bool (*ui_play_select_cb_t)(ui_play_id_t play, void *user);
 typedef void (*ui_plays_exit_cb_t)(void *user);
 typedef enum { UI_CLICK_OFF, UI_CLICK_PAIRING, UI_CLICK_CONNECTING, UI_CLICK_READY, UI_CLICK_UNAVAILABLE, UI_CLICK_SWITCHING } ui_click_status_t;

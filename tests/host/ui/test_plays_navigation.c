@@ -44,7 +44,7 @@ static void check_book(lv_obj_t *obj, const char *answer) {
 static unsigned exits, selections;
 static ui_play_id_t selected_play;
 static bool choose(ui_play_id_t play, void *user) {
-    (void)user; assert(play <= UI_PLAY_2048); selected_play = play; selections++; return true;
+    (void)user; assert(play <= UI_PLAY_MORE); selected_play = play; selections++; return true;
 }
 static void exited(void *user) { (void)user; exits++; }
 int main(void) {
@@ -55,19 +55,20 @@ int main(void) {
     lv_obj_t *home = lv_screen_active();
     ui_plays_open(choose, exited, NULL);
     const ui_play_id_t expected[] = {UI_PLAY_XIAOZHI, UI_PLAY_ANSWER, UI_PLAY_CLICKER,
-                                   UI_PLAY_DODGE, UI_PLAY_SNAKE, UI_PLAY_2048, UI_PLAY_CONNECT};
+                                   UI_PLAY_DODGE, UI_PLAY_SNAKE, UI_PLAY_2048, UI_PLAY_MORE,
+                                   UI_PLAY_CONNECT};
     for (unsigned i = 0; i < sizeof expected / sizeof expected[0]; ++i) {
         ui_plays_menu_key(UI_PLAY_OK);
         assert(selected_play == expected[i]);
         ui_plays_menu(); check_menu_rows();
         ui_plays_menu_key(UI_PLAY_DOWN);
     }
-    ui_plays_menu_key(UI_PLAY_OK); // Exactly seven plays plus Return Home.
-    assert(selections == 7 && exits == 1 && lv_screen_active() == home);
+    ui_plays_menu_key(UI_PLAY_OK); // Exactly eight plays plus Return Home.
+    assert(selections == 8 && exits == 1 && lv_screen_active() == home);
     exits = selections = 0;
     ui_plays_open(choose, exited, NULL);
     check_menu_rows();
-    for (int i = 0; i < 6; i++) ui_plays_menu_key(UI_PLAY_DOWN);
+    for (int i = 0; i < 7; i++) ui_plays_menu_key(UI_PLAY_DOWN);
     ui_plays_menu_key(UI_PLAY_OK);
     assert(exits == 0 && selections == 1 && selected_play == UI_PLAY_CONNECT);
     ui_plays_menu(); // Returning from QR retains the selected connection entry.

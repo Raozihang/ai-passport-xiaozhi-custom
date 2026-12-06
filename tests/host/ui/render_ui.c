@@ -8,6 +8,7 @@
 #include "presentation/ui_plays.h"
 #include "presentation/ui_game.h"
 #include "presentation/ui_games.h"
+#include "presentation/ui_minigames.h"
 #include "presentation/ui_button_guide.h"
 #include "presentation/ui_selftest.h"
 #include "presentation/ui_licenses.h"
@@ -188,6 +189,37 @@ int main(int argc, char **argv) {
         v.phase=XZ_STANDBY;v.revision++;strcpy(v.detail,"按对话开始聊天");
         ui_xiaozhi_update(&v,NULL);screenshot("radio-return");
         ui_xiaozhi_close();return 0;
+    }
+    if(getenv("MINIGAMES_PREVIEW_ONLY")) {
+        static const char *const names[] = {"minigames-list", "mini-tetris", "mini-breakout",
+            "mini-mines", "mini-gomoku", "mini-memory", "mini-whack", "mini-shooter",
+            "mini-sokoban", "mini-puzzle", "mini-tictactoe"};
+        static const ui_mg_key_t script[10][4] = {
+            {UI_MG_KEY_LEFT, UI_MG_KEY_UP, UI_MG_KEY_RIGHT, UI_MG_KEY_DOWN},
+            {UI_MG_KEY_LEFT, UI_MG_KEY_LEFT, UI_MG_KEY_RIGHT, UI_MG_KEY_RIGHT},
+            {UI_MG_KEY_OK, UI_MG_KEY_RIGHT, UI_MG_KEY_DOWN, UI_MG_KEY_OK},
+            {UI_MG_KEY_OK, UI_MG_KEY_LEFT, UI_MG_KEY_DOWN, UI_MG_KEY_OK},
+            {UI_MG_KEY_OK, UI_MG_KEY_RIGHT, UI_MG_KEY_OK, UI_MG_KEY_DOWN},
+            {UI_MG_KEY_DOWN, UI_MG_KEY_RIGHT, UI_MG_KEY_UP, UI_MG_KEY_LEFT},
+            {UI_MG_KEY_OK, UI_MG_KEY_LEFT, UI_MG_KEY_RIGHT, UI_MG_KEY_OK},
+            {UI_MG_KEY_UP, UI_MG_KEY_RIGHT, UI_MG_KEY_DOWN, UI_MG_KEY_LEFT},
+            {UI_MG_KEY_RIGHT, UI_MG_KEY_OK, UI_MG_KEY_DOWN, UI_MG_KEY_LEFT},
+            {UI_MG_KEY_OK, UI_MG_KEY_RIGHT, UI_MG_KEY_DOWN, UI_MG_KEY_OK},
+        };
+        ui_minigames_open(0, NULL, NULL);
+        screenshot(names[0]);
+        for (unsigned i = 0; i < 10; ++i) {
+            ui_minigames_preview_open(i);
+            ui_minigames_key(UI_MG_KEY_OK);  // 开始
+            for (unsigned k = 0; k < 8; ++k) {
+                ui_minigames_key(script[i][k % 4]);
+                lv_tick_inc(40); lv_timer_handler();
+            }
+            const unsigned settle = i == 5 ? 40 : i == 4 ? 12 : 26;  // 地鼠要等出现,记忆牌别等它翻回
+            for (unsigned k = 0; k < settle; ++k) { lv_tick_inc(60); lv_timer_handler(); }
+            screenshot(names[i + 1]);
+        }
+        return 0;
     }
     if(getenv("GAMES_PREVIEW_ONLY")) {
         ui_plays_open(NULL, NULL, NULL);
