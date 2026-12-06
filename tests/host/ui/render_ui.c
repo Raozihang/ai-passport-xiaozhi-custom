@@ -9,6 +9,7 @@
 #include "presentation/ui_game.h"
 #include "presentation/ui_games.h"
 #include "presentation/ui_minigames.h"
+#include "presentation/ui_tools.h"
 #include "presentation/ui_button_guide.h"
 #include "presentation/ui_selftest.h"
 #include "presentation/ui_licenses.h"
@@ -219,6 +220,25 @@ int main(int argc, char **argv) {
             for (unsigned k = 0; k < settle; ++k) { lv_tick_inc(60); lv_timer_handler(); }
             screenshot(names[i + 1]);
         }
+    }
+    if(getenv("TOOLS_PREVIEW_ONLY")) {
+        // 工具箱合集页 4 帧:列表、秒表(运行中)、日历月视图、世界时钟。
+        ui_plays_open(NULL, NULL, NULL);
+        ui_plays_suspend();
+        ui_tools_open(NULL, NULL);
+        screenshot("tools-list");
+        ui_tools_key(UI_TOOLS_KEY_OK); lv_tick_inc(40); lv_timer_handler();
+        ui_tools_key(UI_TOOLS_KEY_OK); lv_tick_inc(40); lv_timer_handler();
+        lv_tick_inc(2500);
+        screenshot("tools-stopwatch");
+        ui_tools_key(UI_TOOLS_KEY_BACK); lv_tick_inc(40); lv_timer_handler();
+        ui_tools_key(UI_TOOLS_KEY_DOWN); lv_tick_inc(40); lv_timer_handler();
+        ui_tools_key(UI_TOOLS_KEY_OK); lv_tick_inc(40); lv_timer_handler();
+        screenshot("tools-calendar");
+        ui_tools_key(UI_TOOLS_KEY_BACK); lv_tick_inc(40); lv_timer_handler();
+        ui_tools_key(UI_TOOLS_KEY_DOWN); lv_tick_inc(40); lv_timer_handler();
+        ui_tools_key(UI_TOOLS_KEY_OK); lv_tick_inc(40); lv_timer_handler();
+        screenshot("tools-world-clock");
         return 0;
     }
     if(getenv("GAMES_PREVIEW_ONLY")) {

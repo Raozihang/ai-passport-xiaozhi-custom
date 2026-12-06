@@ -12,6 +12,7 @@
 #include "presentation/ui_game.h"
 #include "presentation/ui_games.h"
 #include "presentation/ui_minigames.h"
+#include "presentation/ui_tools.h"
 #include "presentation/ui_button_guide.h"
 #include "presentation/ui_ads.h"
 #include "platform/wifi_ads.h"
@@ -291,6 +292,8 @@ static bool launch(int play) {
         // 「更多游戏」合集:列表页 + 10 款小游戏,得分与既有小游戏共用落盘通道。
         int saved_best = atomic_load(&best_score);
         ui_minigames_open(saved_best > 0 ? (unsigned)saved_best : 0, child_exited, NULL);
+    } else if (play == UI_PLAY_TOOLS) {
+        ui_tools_open(child_exited, NULL);
     } else if (play == UI_PLAY_ADS) {
         // Direct entry: no confirmation page, the worker starts the AP as soon
         // as the voice stack reports stopped.
@@ -685,18 +688,19 @@ static void button(const play_event_t *event) {
         ui_games_key(game_key);
         return;
     }
-    if (mode == UI_PLAY_MORE) {
-        ui_mg_key_t mg_key;
-        if (index == 0 && kind == HAL_BTN_CLICK) mg_key = UI_MG_KEY_UP;
-        else if (index == 1 && kind == HAL_BTN_CLICK) mg_key = UI_MG_KEY_DOWN;
-        else if (index == 0 && kind == HAL_BTN_DOUBLE) mg_key = UI_MG_KEY_LEFT;
-        else if (index == 1 && kind == HAL_BTN_DOUBLE) mg_key = UI_MG_KEY_RIGHT;
-        else if (index == 2 && kind == HAL_BTN_CLICK) mg_key = UI_MG_KEY_OK;
-        else if (index == 2 && kind == HAL_BTN_LONG) mg_key = UI_MG_KEY_BACK;
-        else if (index == 0 && kind == HAL_BTN_LONG) mg_key = UI_MG_KEY_UP_HOLD;
-        else if (index == 1 && kind == HAL_BTN_LONG) mg_key = UI_MG_KEY_DOWN_HOLD;
-        else return;
         ui_minigames_key(mg_key);
+        return;
+    }
+    if (mode == UI_PLAY_TOOLS) {
+        ui_tools_key_t tool_key;
+        if (index == 0 && kind == HAL_BTN_CLICK) tool_key = UI_TOOLS_KEY_UP;
+        else if (index == 1 && kind == HAL_BTN_CLICK) tool_key = UI_TOOLS_KEY_DOWN;
+        else if (index == 0 && kind == HAL_BTN_DOUBLE) tool_key = UI_TOOLS_KEY_LEFT;
+        else if (index == 1 && kind == HAL_BTN_DOUBLE) tool_key = UI_TOOLS_KEY_RIGHT;
+        else if (index == 2 && kind == HAL_BTN_CLICK) tool_key = UI_TOOLS_KEY_OK;
+        else if (index == 2 && kind == HAL_BTN_LONG) tool_key = UI_TOOLS_KEY_BACK;
+        else return;
+        ui_tools_key(tool_key);
         return;
     }
     bool back = index == 2 && kind == HAL_BTN_LONG;
@@ -744,7 +748,8 @@ static void ads_show_view(void) {
 static void refresh(uint64_t now) {
     int mode = atomic_load(&active);
     if (mode == PLAY_CLOSED || mode == PLAY_MENU || mode == UI_PLAY_DODGE ||
-        mode == UI_PLAY_SNAKE || mode == UI_PLAY_2048 || mode == UI_PLAY_MORE) return;
+        mode == UI_PLAY_SNAKE || mode == UI_PLAY_2048 || mode == UI_PLAY_MORE ||
+        mode == UI_PLAY_TOOLS) return;
     if (!platform_lvgl_lock(100)) return;
     mode = atomic_load(&active); // A child may have exited while this worker waited.
     // Apply vocabulary results even when the page is no longer visible, so a
@@ -995,6 +1000,7 @@ static void worker(void *arg) {
             ui_game_pause_for_sleep();
             ui_games_pause_for_sleep();
             ui_minigames_pause_for_sleep();
+            ui_tools_pause_for_sleep();
             // A network page cannot survive deep sleep; close it before any
             // request result tries to touch deleted labels.
             if (ui_vocab_is_active()) { ui_vocab_close(); xz_vocab_cancel(); }

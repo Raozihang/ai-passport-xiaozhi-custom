@@ -17,7 +17,7 @@ idf_component_register(
          "src/clicker_gate.c"
          "src/clicker_reports.c"
          "src/dodge.c"
-         "src/snake.c" "src/game2048.c" "src/minigames.c"
+         "src/snake.c" "src/game2048.c" "src/minigames.c" "src/tools.c"
          "src/play_runtime.c"
          "src/avatar_pack.c"
          "src/profile_bcast.c" "src/profile_batch_bcast.c"
