@@ -14,10 +14,11 @@
 // "nvs" partition. First use registers the device MAC and shows the returned
 // pairing code; the user confirms with OK before the first session is fetched.
 
-// Server queue is configurable in the app (20/30/40/50 by default 30). 50 is
-// the protocol cap; the item array is a transient session allocation (50 x
-// sizeof(vocab_item_t) = 8.1 KiB) freed when the page closes.
-#define XZ_VOCAB_MAX_ITEMS 50
+// The daily queue can be up to 100+ words, so it is fetched 25 words per page
+// (?offset=N&limit=25). The item array is a transient page allocation (25 x
+// sizeof(vocab_item_t) = ~4 KiB) freed when the page closes.
+#define XZ_VOCAB_MAX_ITEMS 25
+#define XZ_VOCAB_PAGE_LIMIT 25
 
 typedef enum {
     XZ_VOCAB_EVENT_PAIRING = 0,  // code[] holds the pairing code
@@ -30,17 +31,25 @@ typedef struct {
     uint8_t kind;                // xz_vocab_event_kind_t
     uint8_t error;               // vocab_error_t
     uint16_t count, total, done;
+    uint16_t offset, next_offset; // READY: page start and the next page to fetch
     char code[8];
     char date[12];
     vocab_item_t *items;         // READY only; caller frees with xz_vocab_items_free()
 } xz_vocab_event_t;
 
 // Create the worker on first use and request register+session (or session when
-// a token is already stored). Safe to call again to retry after an error.
+// a token is already stored). Starts again at the first page (offset 0).
 bool xz_vocab_fetch(void);
 
-// User confirmed the pairing code: clear the pending flag and fetch the queue.
+// User confirmed the pairing code: clear the pending flag and fetch page one.
 bool xz_vocab_continue(void);
+
+// Current page finished and more words remain: fetch the next page (the client
+// remembers the server's next_offset). False when the day is complete.
+bool xz_vocab_next_page(void);
+
+// Error page confirm: retry the page that failed, not the first page.
+bool xz_vocab_retry(void);
 
 // Queue one rating (4 = Easy, 3 = Good, 1 = Again). Never blocks; returns false
 // when the small retry queue is full (the rating is then dropped and logged).

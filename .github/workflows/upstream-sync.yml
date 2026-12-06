@@ -1,7 +1,7 @@
 name: upstream-sync
 
-# 每天定时把上游（arraylee 的小智定制固件仓库）合并进本仓库 main。
-# 合并干净 → 自动 push；有冲突 → 推一个 sync/conflict-<日期> 分支并开 issue 提醒。
+# 每天定时把上游（arraylee 的小智定制固件仓库）最新 release 分支合并进本仓库 main。
+# 合并干净 → 自动 push；有冲突 → 推 sync/conflict-<日期> 分支并开 issue 提醒。
 on:
   schedule:
     # 03:00 北京时间（19:00 UTC）
@@ -26,72 +26,79 @@ jobs:
           fetch-depth: 0
 
       - name: Configure git
+        shell: bash
         run: |
           git config user.name "upstream-sync[bot]"
           git config user.email "upstream-sync@users.noreply.github.com"
 
-      - name: Fetch upstream
+      - name: Pick newest upstream release branch
+        id: pick
+        shell: bash
         run: |
           git remote add upstream https://github.com/arraylee/ai-passport-xiaozhi-custom.git
-          git fetch upstream main
+          git fetch upstream '+refs/heads/*:refs/remotes/upstream/*' --tags
+          BRANCH=$(git branch -r | grep -o 'upstream/release/xiaozhi-[0-9]*$' | sort -V | tail -1 | sed 's#upstream/##')
+          if [ -z "$BRANCH" ]; then BRANCH=main; fi
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
+          echo "picked upstream branch: $BRANCH"
 
-      - name: Check if already up to date
-        id: check
-        run: |
-          if git merge-base --is-ancestor upstream/main HEAD; then
-            echo "up_to_date=1" >> "$GITHUB_OUTPUT"
-          else
-            echo "up_to_date=0" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Merge upstream (clean)
+      - name: Merge upstream
         id: merge
-        if: steps.check.outputs.up_to_date == '0'
+        shell: bash
         run: |
-          if git merge --no-edit upstream/main; then
-            echo "clean=1" >> "$GITHUB_OUTPUT"
+          BRANCH="${{ steps.pick.outputs.branch }}"
+          if git merge-base --is-ancestor "upstream/$BRANCH" HEAD; then
+            echo "result=up_to_date" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git merge --no-edit "upstream/$BRANCH"; then
+            echo "result=clean" >> "$GITHUB_OUTPUT"
           else
             git merge --abort
-            echo "clean=0" >> "$GITHUB_OUTPUT"
+            echo "result=conflict" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Push merged result
-        if: steps.merge.outputs.clean == '1'
+        if: steps.merge.outputs.result == 'clean'
+        shell: bash
         run: git push origin HEAD:main
 
       - name: Push conflict branch
-        if: steps.merge.outputs.clean == '0'
+        id: conflict
+        if: steps.merge.outputs.result == 'conflict'
+        shell: bash
         run: |
           BRANCH="sync/conflict-$(date -u +%Y%m%d)"
           git checkout -b "$BRANCH"
           git push origin "$BRANCH" --force
-          echo "conflict_branch=$BRANCH" >> "$GITHUB_OUTPUT"
-        id: conflict
+          echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
 
       - name: Open issue on conflict
-        if: steps.merge.outputs.clean == '0'
+        if: steps.merge.outputs.result == 'conflict'
         uses: actions/github-script@v7
         env:
-          BRANCH: ${{ steps.conflict.outputs.conflict_branch }}
+          BRANCH: ${{ steps.conflict.outputs.branch }}
+          UPSTREAM: ${{ steps.pick.outputs.branch }}
         with:
           script: |
             const branch = process.env.BRANCH || 'sync/conflict';
+            const upstream = process.env.UPSTREAM || 'main';
             const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
             await github.rest.issues.create({
               owner: context.repo.owner,
               repo: context.repo.repo,
-              title: `上游同步冲突 ${new Date().toISOString().slice(0,10)}`,
+              title: `上游同步冲突 ${new Date().toISOString().slice(0,10)} (${upstream})`,
               body: [
-                '自动同步上游 `arraylee/ai-passport-xiaozhi-custom` 时发生 **合并冲突**，本次没有自动推送。',
+                `自动同步上游 \`arraylee/ai-passport-xiaozhi-custom@${upstream}\` 时发生 **合并冲突**，本次没有自动推送。`,
                 '',
-                `- 冲突分支（仅供参考）：\`${branch}\``,
+                `- 冲突参考分支：\`${branch}\``,
                 `- Actions 运行记录：${runUrl}`,
                 '',
-                '需要人工在本地合并：',
+                '本地解决：',
                 '```bash',
                 'git remote add upstream https://github.com/arraylee/ai-passport-xiaozhi-custom.git',
-                'git fetch upstream main',
-                'git merge upstream/main   # 解决冲突',
+                `git fetch upstream ${upstream}`,
+                `git merge upstream/${upstream}   # 解决冲突`,
                 'git push origin main',
                 '```',
               ].join('\n'),

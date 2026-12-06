@@ -172,21 +172,22 @@ static void check_json_random_access(void) {
     assert(!strcmp(element, "{\"t\":\"a\\\"]b\",\"i\":5}"));
 }
 
-static void check_capacity_50_items(void) {
-    // The server queue is configurable up to 50 words (default 30). The client
-    // cap and the compact-body buffer must match that protocol limit.
-    assert(VOCAB_JSON_FILTER_CAP == 9216);
-    assert(XZ_VOCAB_MAX_ITEMS == 50);
-    assert((size_t)XZ_VOCAB_MAX_ITEMS * sizeof(vocab_item_t) < VOCAB_JSON_FILTER_CAP * 2);
+static void check_capacity_page_25(void) {
+    // The daily queue can exceed 100 words; the client fetches 25 per page.
+    assert(VOCAB_JSON_FILTER_CAP == 6144);
+    assert(XZ_VOCAB_MAX_ITEMS == 25);
+    assert(XZ_VOCAB_PAGE_LIMIT == 25);
+    assert((size_t)XZ_VOCAB_MAX_ITEMS * sizeof(vocab_item_t) < VOCAB_JSON_FILTER_CAP);
 
-    // Realistic 50-word server body, still containing the se/sz examples that
-    // the page strips in flight.
-    static char body[24000];
+    // Realistic one-page server body (offset/limit paging fields included) with
+    // the se/sz examples the page strips in flight.
+    static char body[16000];
     size_t n = 0;
-    n += (size_t)snprintf(body + n, sizeof body - n,
-                          "{\"date\":\"2026-12-06\",\"book\":\"cet46\",\"total\":50,\"done\":0,"
-                          "\"code\":\"ABC123\",\"items\":[");
-    for (unsigned i = 0; i < 50; ++i) {
+    n += (size_t)snprintf(
+        body + n, sizeof body - n,
+        "{\"date\":\"2026-12-06\",\"book\":\"cet46\",\"total\":100,\"done\":25,"
+        "\"offset\":25,\"next_offset\":50,\"page\":25,\"code\":\"ABC123\",\"items\":[");
+    for (unsigned i = 0; i < 25; ++i) {
         n += (size_t)snprintf(
             body + n, sizeof body - n,
             "%s{\"i\":%u,\"w\":\"system\",\"p\":\"/'sistem/\","
@@ -205,18 +206,22 @@ static void check_capacity_50_items(void) {
     assert(vocab_json_filter_complete(&filter));
     assert(vocab_json_filter_size(&filter) < VOCAB_JSON_FILTER_CAP);
     assert(!strstr(out, "\"se\"") && !strstr(out, "\"sz\""));
-    assert(strstr(out, "\"total\":50"));
-    assert(vocab_json_items_count(out) == 50);
+    assert(strstr(out, "\"total\":100"));
+    assert(vocab_json_items_count(out) == 25);
 
     char envelope[256];
     assert(vocab_json_envelope(out, envelope, sizeof envelope));
-    assert(strstr(envelope, "\"total\":50"));
+    // The paging fields stay in the envelope; only the items array is emptied.
+    assert(strstr(envelope, "\"total\":100"));
+    assert(strstr(envelope, "\"offset\":25"));
+    assert(strstr(envelope, "\"next_offset\":50"));
+    assert(strstr(envelope, "\"items\":[]"));
     vocab_json_items_t it;
     assert(vocab_json_items_begin(out, &it));
     char element[512];
     unsigned seen = 0;
     while (vocab_json_items_next(&it, element, sizeof element)) ++seen;
-    assert(seen == 50);
+    assert(seen == 25);
 }
 
 static void check_filter(void) {
@@ -305,7 +310,7 @@ int main(void) {
     check_ascii();
     check_attempt_plan();
     check_json_random_access();
-    check_capacity_50_items();
+    check_capacity_page_25();
     check_filter();
     printf("vocab_wire PASS: HTTP-first attempt plan (HTTP 4s/4s then HTTPS 15s/15s, "
            "301/308 switches to HTTPS), token, phonetic, "

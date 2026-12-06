@@ -69,6 +69,7 @@ bool ui_card_is_active(void) { return fake_card_active; }
 // LVGL test; here only the worker's open/route/close/cancel contract matters.
 static bool fake_vocab_active;
 static unsigned vocab_opens, vocab_closes, vocab_fetches, vocab_continues, vocab_cancels;
+static unsigned vocab_next_pages, vocab_retries;
 static ui_vocab_result_t fake_vocab_result;
 static unsigned vocab_grades, vocab_grade_item[8], vocab_grade_value[8];
 static int vocab_events;
@@ -81,8 +82,9 @@ ui_vocab_state_t ui_vocab_state(void) { return fake_vocab_active ? UI_VOCAB_WORD
 ui_vocab_result_t ui_vocab_key(ui_play_key_t key) { (void)key; return fake_vocab_result; }
 void ui_vocab_show_loading(void) {}
 void ui_vocab_show_pairing(const char *code) { assert(lock_depth()); (void)code; }
-void ui_vocab_show_items(vocab_item_t *items, uint16_t count, uint16_t total, uint16_t done, const char *date) {
-    assert(lock_depth()); (void)total; (void)done; (void)date;
+void ui_vocab_show_items(vocab_item_t *items, uint16_t count, uint16_t total, uint16_t done,
+                         const char *date, uint16_t offset, uint16_t next_offset) {
+    assert(lock_depth()); (void)total; (void)done; (void)date; (void)offset; (void)next_offset;
     assert(count == 1);
     vocab_shown_items = items;
 }
@@ -90,6 +92,8 @@ void ui_vocab_show_error(uint8_t error) { assert(lock_depth()); (void)error; }
 void ui_vocab_grade_result(uint16_t done, uint16_t total) { assert(lock_depth()); (void)done; (void)total; }
 bool xz_vocab_fetch(void) { assert(lock_depth()); ++vocab_fetches; return true; }
 bool xz_vocab_continue(void) { assert(lock_depth()); ++vocab_continues; return true; }
+bool xz_vocab_next_page(void) { assert(lock_depth()); ++vocab_next_pages; return true; }
+bool xz_vocab_retry(void) { assert(lock_depth()); ++vocab_retries; return true; }
 bool xz_vocab_grade(uint16_t item, uint8_t grade) {
     assert(lock_depth() && vocab_grades < 8);
     vocab_grade_item[vocab_grades] = item; vocab_grade_value[vocab_grades] = grade; ++vocab_grades;
@@ -267,6 +271,7 @@ static void reset_app(void) {
     fake_card_active=false; card_opens=card_closes=0;
     memset(xz_overlay_press, 0, sizeof xz_overlay_press);
     fake_vocab_active=false; vocab_opens=vocab_closes=vocab_fetches=vocab_continues=vocab_cancels=0;
+    vocab_next_pages=vocab_retries=0;
     vocab_grades=0; vocab_events=0; vocab_shown_items=vocab_freed_items=NULL;
     fake_vocab_result=(ui_vocab_result_t){0}; memset(&fake_vocab_event,0,sizeof fake_vocab_event);
     fake_xz_phase=XZ_READY; resume_setup_after_sleep=false; xz_update_next=false; update_checks=update_backs=0;
@@ -691,10 +696,16 @@ static void vocab_overlay_navigation(void) {
     key(fake_ms+260, 1, HAL_BTN_PRESS);            // DOWN
     assert(vocab_grades==3 && vocab_grade_item[2]==44 && vocab_grade_value[2]==1);
     assert(!xz_key_count[UI_PLAY_DOWN] && !xz_stop_requests && !xz_restart);
+    // End of a 25-word page inside a larger daily queue: the app fetches the
+    // next page itself (the page already shows loading).
+    fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_GRADE, .item=45, .grade=4,
+                                            .next_page=true};
+    key(fake_ms+280, 0, HAL_BTN_PRESS);
+    assert(vocab_grades==4 && vocab_next_pages==1 && vocab_retries==0);
     // Retry and pairing-continue actions call the client, not the menu.
     fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_RETRY};
     key(fake_ms+320, 2, HAL_BTN_PRESS); key(fake_ms+380, 2, HAL_BTN_RELEASE);
-    assert(vocab_fetches==2);
+    assert(vocab_retries==1 && vocab_fetches==1);
     fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_CONTINUE};
     key(fake_ms+420, 2, HAL_BTN_PRESS); key(fake_ms+480, 2, HAL_BTN_RELEASE);
     assert(vocab_continues==1);

@@ -1,6 +1,7 @@
 #include "xz_vocab.h"
 #include "xz_network.h"
 #include "cJSON.h"
+#include "esp_app_desc.h"
 #include "esp_crt_bundle.h"
 #include "esp_err.h"
 #include "esp_heap_caps.h"
@@ -42,7 +43,7 @@
 #define VOCAB_GRADE_DEPTH 8
 #define VOCAB_RAW_BODY_CAP 512           // /device and /grade responses
 
-typedef enum { CMD_FETCH = 0, CMD_CONTINUE, CMD_STOP } vocab_cmd_kind_t;
+typedef enum { CMD_FETCH = 0, CMD_CONTINUE, CMD_NEXT_PAGE, CMD_RETRY, CMD_STOP } vocab_cmd_kind_t;
 typedef struct {
     uint8_t kind;
 } vocab_cmd_t;
@@ -74,6 +75,11 @@ static uint8_t s_last_error;
 // stay on HTTP; only if both HTTP attempts fail and HTTPS rescues the request
 // does the preference flip to HTTPS for the rest of the boot.
 static bool s_prefer_plain = true;
+// Worker-owned paging state. The daily queue is fetched with offset/limit; after
+// a page is consumed the UI asks for the next one via CMD_NEXT_PAGE and a retry
+// repeats the page that failed instead of restarting from page one.
+static uint16_t s_page_at, s_page_next, s_page_total;
+static uint16_t s_request_offset;
 // Cancel/retire signalling. s_busy is true while the worker is inside a network
 // operation; cancel() asks it to retire when idle so its 8 KiB stack and queue
 // buffers go back to the voice side as soon as possible.
@@ -155,10 +161,14 @@ static void post_pairing(void) {
 }
 
 static void post_ready(vocab_item_t *items, uint16_t count, uint16_t total, uint16_t done,
-                       const char *date) {
+                       const char *date, uint16_t offset, uint16_t next_offset) {
     s_request_ok = true;
+    s_page_at = offset;
+    s_page_next = next_offset;
+    s_page_total = total;
     xz_vocab_event_t event = {.kind = XZ_VOCAB_EVENT_READY, .items = items, .count = count,
-                              .total = total, .done = done};
+                              .total = total, .done = done, .offset = offset,
+                              .next_offset = next_offset};
     if (date) {
         size_t n = strlen(date);
         if (n >= sizeof event.date) n = sizeof event.date - 1;
@@ -376,8 +386,11 @@ static bool register_device(void) {
     if (esp_efuse_mac_get_default(mac) != ESP_OK) return false;
     char device[18];
     vocab_mac_string(mac, device);
-    char request[64];
-    snprintf(request, sizeof request, "{\"device_id\":\"%s\"}", device);
+    char request[160];
+    // The server stores the firmware version so the app can offer "update
+    // available" to phones and report statistics per release.
+    snprintf(request, sizeof request, "{\"device_id\":\"%s\",\"fw\":\"%s\"}", device,
+             esp_app_get_description()->version);
     char body[VOCAB_RAW_BODY_CAP];
     http_rx_t rx = {.body = body, .cap = sizeof body};
     int status = vocab_request("/device", request, &rx);
@@ -420,8 +433,9 @@ static bool register_device(void) {
 // allocation failed (the page shows a distinct 内存不足 hint for -2).
 #define VOCAB_ENVELOPE_CAP 512
 #define VOCAB_ITEM_JSON_CAP 640
-static int parse_session(const char *body, vocab_item_t **out_items, uint16_t *out_count,
-                         uint16_t *out_total, uint16_t *out_done, char *out_date,
+static int parse_session(const char *body, uint16_t request_offset, vocab_item_t **out_items,
+                         uint16_t *out_count, uint16_t *out_total, uint16_t *out_done,
+                         uint16_t *out_offset, uint16_t *out_next, char *out_date,
                          size_t date_cap) {
     char envelope[VOCAB_ENVELOPE_CAP];
     if (!vocab_json_envelope(body, envelope, sizeof envelope)) {
@@ -432,6 +446,8 @@ static int parse_session(const char *body, vocab_item_t **out_items, uint16_t *o
     if (!root) return heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) < 4096 ? -2 : -1;
     int total = json_int(root, "total", 0);
     int done = json_int(root, "done", 0);
+    int offset = json_int(root, "offset", request_offset);
+    int next = json_int(root, "next_offset", -1);
     const char *date = json_string(root, "date");
     if (out_date && date_cap) {
         size_t n = 0;
@@ -486,15 +502,27 @@ static int parse_session(const char *body, vocab_item_t **out_items, uint16_t *o
     }
     *out_items = used ? items : NULL;
     *out_count = used;
-    uint16_t shown_total = 0;
-    if (used) shown_total = (uint16_t)(total > 0 && total <= 0xFFFF ? total : used);
-    if (reported > count && shown_total > used) shown_total = used;
-    *out_total = shown_total;
+    // Pagination: the server reports the whole day's queue in "total" and the
+    // offset of the next page in "next_offset". Keep total independent of the
+    // page size so progress can show e.g. 26/100 while only 25 items are held.
+    if (offset < 0 || offset > 0xFFFF) offset = request_offset;
+    if (total < 0 || total > 0xFFFF) total = offset + used;
+    uint16_t page_at = (uint16_t)offset;
+    uint16_t total_u = (uint16_t)total;
+    if (total_u < page_at + used) total_u = (uint16_t)(page_at + used);
+    uint16_t next_u;
+    if (next < 0 || next > 0xFFFF) next_u = (uint16_t)(page_at + used);
+    else next_u = (uint16_t)next;
+    if (next_u < page_at + used) next_u = (uint16_t)(page_at + used);
+    if (next_u > total_u) next_u = total_u;
+    *out_total = total_u;
     *out_done = (uint16_t)(done > 0 && done <= 0xFFFF ? done : 0);
+    *out_offset = page_at;
+    *out_next = next_u;
     return 0;
 }
 
-static void fetch_session(void) {
+static void fetch_session(uint16_t offset) {
     identity_load();
     if (!s_token[0]) {
         post_error(VOCAB_ERROR_SERVICE);
@@ -507,8 +535,9 @@ static void fetch_session(void) {
     }
     vocab_json_filter_t filter;
     vocab_json_filter_init(&filter, body, VOCAB_JSON_FILTER_CAP);
-    char path[96];
-    snprintf(path, sizeof path, "/session?token=%s", s_token);
+    char path[128];
+    snprintf(path, sizeof path, "/session?token=%s&offset=%u&limit=%u", s_token,
+             (unsigned)offset, (unsigned)XZ_VOCAB_PAGE_LIMIT);
     http_rx_t rx = {.filter = &filter};
     int status = vocab_request(path, NULL, &rx);
     bool complete = vocab_json_filter_complete(&filter);
@@ -534,9 +563,10 @@ static void fetch_session(void) {
         return;
     }
     vocab_item_t *items = NULL;
-    uint16_t count = 0, total = 0, done = 0;
+    uint16_t count = 0, total = 0, done = 0, page_at = offset, next = offset;
     char date[12] = {0};
-    int parsed = parse_session(body, &items, &count, &total, &done, date, sizeof date);
+    int parsed = parse_session(body, offset, &items, &count, &total, &done, &page_at, &next, date,
+                               sizeof date);
     free(body);
     if (parsed == -2) {
         post_error(VOCAB_ERROR_MEMORY);
@@ -546,8 +576,9 @@ static void fetch_session(void) {
         post_error(VOCAB_ERROR_SERVICE);
         return;
     }
-    ESP_LOGI(TAG, "取词成功 %u 词，已学 %u/%u", count, done, total);
-    post_ready(items, count, total, done, date);
+    ESP_LOGI(TAG, "取词成功 offset=%u 本页 %u 词，已学 %u/%u，下一页 offset=%u", page_at, count,
+             done, total, next);
+    post_ready(items, count, total, done, date, page_at, next);
 }
 
 static void submit_grade(uint16_t item, uint8_t grade) {
@@ -586,7 +617,7 @@ static void submit_grade(uint16_t item, uint8_t grade) {
 
 // ---- worker ---------------------------------------------------------------
 
-static void worker_fetch(void) {
+static void worker_fetch(uint16_t offset) {
     identity_load();
     if (!s_token[0]) {
         if (!register_device()) {
@@ -600,20 +631,22 @@ static void worker_fetch(void) {
         post_pairing();
         return;
     }
-    fetch_session();
+    s_request_offset = offset;
+    fetch_session(offset);
 }
 
 static void worker_continue(void) {
     identity_load();
     if (!s_token[0]) {
-        worker_fetch();
+        worker_fetch(0);
         return;
     }
     if (s_pair_pending) {
         s_pair_pending = false;
         (void)identity_save();
     }
-    fetch_session();
+    s_request_offset = 0;
+    fetch_session(0);
 }
 
 static void run_fetch_command(uint8_t kind) {
@@ -621,8 +654,11 @@ static void run_fetch_command(uint8_t kind) {
     s_request_ok = false;
     s_deferred_error_valid = false;
     s_defer_network_error = true;
+    uint16_t offset = 0;
+    if (kind == CMD_NEXT_PAGE) offset = s_page_next;
+    else if (kind == CMD_RETRY) offset = s_request_offset;
     if (kind == CMD_CONTINUE) worker_continue();
-    else worker_fetch();
+    else worker_fetch(offset);
     s_defer_network_error = false;
     // One internal retry for a *complete* network-class failure. A request that
     // already produced a pairing code / word queue is never retried: the enum
@@ -635,8 +671,9 @@ static void run_fetch_command(uint8_t kind) {
             vocab_wait_network();
             s_request_ok = false;
             s_defer_network_error = true;
+            // Same page: CMD_NEXT_PAGE/CMD_RETRY offsets are still in the state.
             if (kind == CMD_CONTINUE) worker_continue();
-            else worker_fetch();
+            else worker_fetch(offset);
             s_defer_network_error = false;
         }
     }
@@ -722,6 +759,13 @@ static bool vocab_send_command(uint8_t kind) {
 bool xz_vocab_fetch(void) { return vocab_send_command(CMD_FETCH); }
 
 bool xz_vocab_continue(void) { return vocab_send_command(CMD_CONTINUE); }
+
+bool xz_vocab_next_page(void) {
+    if (s_page_next >= s_page_total) return false;
+    return vocab_send_command(CMD_NEXT_PAGE);
+}
+
+bool xz_vocab_retry(void) { return vocab_send_command(CMD_RETRY); }
 
 bool xz_vocab_grade(uint16_t item, uint8_t grade) {
     if (!s_task || !s_grades) return false;

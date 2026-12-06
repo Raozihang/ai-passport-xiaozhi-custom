@@ -38,6 +38,7 @@ typedef struct {
     uint8_t action;     // ui_vocab_action_t
     uint16_t item;      // server id of the word that was rated
     uint8_t grade;      // 4 = Easy, 3 = Good, 1 = Again
+    bool next_page;     // the page just ended and more words remain: fetch next
 } ui_vocab_result_t;
 
 void ui_vocab_open(void);
@@ -48,9 +49,10 @@ ui_vocab_state_t ui_vocab_state(void);
 // Events from the network worker, applied by the app worker.
 void ui_vocab_show_loading(void);
 void ui_vocab_show_pairing(const char *code);
-// Takes ownership of items (free()d on close or on the next session).
+// Takes ownership of items (free()d on close or on the next page). offset and
+// next_offset come from the server page; next_offset < total means more pages.
 void ui_vocab_show_items(vocab_item_t *items, uint16_t count, uint16_t total, uint16_t done,
-                         const char *date);
+                         const char *date, uint16_t offset, uint16_t next_offset);
 void ui_vocab_show_error(uint8_t error);                 // vocab_error_t
 void ui_vocab_grade_result(uint16_t done, uint16_t total);
 

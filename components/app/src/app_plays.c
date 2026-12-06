@@ -78,7 +78,8 @@ static void vocab_apply_event(const xz_vocab_event_t *event) {
     switch (event->kind) {
     case XZ_VOCAB_EVENT_PAIRING: ui_vocab_show_pairing(event->code); break;
     case XZ_VOCAB_EVENT_READY:
-        ui_vocab_show_items(event->items, event->count, event->total, event->done, event->date);
+        ui_vocab_show_items(event->items, event->count, event->total, event->done, event->date,
+                            event->offset, event->next_offset);
         break;
     case XZ_VOCAB_EVENT_GRADED: ui_vocab_grade_result(event->done, event->total); break;
     case XZ_VOCAB_EVENT_ERROR: ui_vocab_show_error(event->error); break;
@@ -346,12 +347,16 @@ static void button(const play_event_t *event) {
             case UI_VOCAB_GRADE:
                 if (!xz_vocab_grade(result.item, result.grade))
                     ESP_LOGW(TAG, "背单词评分队列已满，丢弃 i=%u", result.item);
+                // The page just ended inside a larger daily queue: fetch the
+                // next 25-word page. The page already shows "加载中…".
+                if (result.next_page && !xz_vocab_next_page())
+                    ui_vocab_show_error(VOCAB_ERROR_SERVICE);
                 break;
             case UI_VOCAB_EXIT:
                 ui_vocab_close();
                 xz_vocab_cancel();
                 break;
-            case UI_VOCAB_RETRY: (void)xz_vocab_fetch(); break;
+            case UI_VOCAB_RETRY: (void)xz_vocab_retry(); break;
             case UI_VOCAB_CONTINUE: (void)xz_vocab_continue(); break;
             default: break;
             }

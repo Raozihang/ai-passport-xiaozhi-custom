@@ -43,6 +43,8 @@ static struct {
     lv_obj_t *title, *progress, *word, *phonetic, *hint, *status, *gloss, *message;
     vocab_item_t *items;
     uint16_t count, index, total, learned;
+    uint16_t page_offset, next_offset;   // server pagination for the current page
+    bool more;                           // more pages remain after this one
 } S;
 
 static void screen_loaded(lv_event_t *event) {
@@ -128,7 +130,8 @@ static void show_word(void) {
     lv_label_set_text(S.word, item->w);
     lv_label_set_text(S.phonetic, item->p);
     lv_label_set_text(S.gloss, item->t);
-    lv_label_set_text_fmt(S.progress, "%u/%u", (unsigned)(S.index + 1), (unsigned)S.total);
+    unsigned position = (unsigned)S.page_offset + S.index + 1;
+    lv_label_set_text_fmt(S.progress, "%u/%u", position, (unsigned)S.total);
     lv_label_set_text_fmt(S.status, "已学 %u", (unsigned)S.learned);
     lv_label_set_text(S.hint, HINT_WORD);
     S.state = UI_VOCAB_WORD;
@@ -225,7 +228,7 @@ void ui_vocab_show_error(uint8_t error) {
 }
 
 void ui_vocab_show_items(vocab_item_t *items, uint16_t count, uint16_t total, uint16_t done,
-                         const char *date) {
+                         const char *date, uint16_t offset, uint16_t next_offset) {
     (void)date;
     if (!S.active) {
         free(items);
@@ -237,7 +240,11 @@ void ui_vocab_show_items(vocab_item_t *items, uint16_t count, uint16_t total, ui
     S.index = 0;
     S.learned = done;
     S.total = total;
-    if (S.total < count) S.total = count;
+    S.page_offset = offset;
+    S.next_offset = next_offset;
+    if (S.total < offset + count) S.total = (uint16_t)(offset + count);
+    // The page is complete but the daily queue continues on a later page.
+    S.more = count > 0 && next_offset > offset && next_offset < S.total;
     if (!count || !items) {
         if (!S.total) S.total = done;
         show_done();
@@ -261,8 +268,18 @@ static ui_vocab_result_t grade_word(uint8_t grade) {
     // never wait for the network.
     if (S.learned < 0xFFFF) ++S.learned;
     ++S.index;
-    if (S.index >= S.count) show_done();
-    else show_word();
+    if (S.index >= S.count) {
+        // A page ends inside a larger daily queue: show "加载中…" and let the
+        // app fetch the next page; otherwise the day is complete.
+        if (S.more) {
+            result.next_page = true;
+            show_loading();
+        } else {
+            show_done();
+        }
+    } else {
+        show_word();
+    }
     return result;
 }
 

@@ -143,7 +143,7 @@ int main(void) {
     // Word page: text-only updates, one object pointer per label.
     lv_obj_t *word = find_label(screen, "加载中…");
     (void)word;
-    ui_vocab_show_items(make_items(3), 3, 3, 0, "2026-12-06");
+    ui_vocab_show_items(make_items(3), 3, 3, 0, "2026-12-06", 0, 3);
     assert(ui_vocab_state() == UI_VOCAB_WORD);
     check_word_page(screen);
     lv_obj_t *word_ptr = find_label(screen, "system");
@@ -182,16 +182,42 @@ int main(void) {
     assert(ui_vocab_key(UI_PLAY_BACK).action == UI_VOCAB_EXIT);
 
     // Server counts arrive after the optimistic local advance.
-    ui_vocab_show_items(make_items(2), 2, 2, 5, "2026-12-06");
+    ui_vocab_show_items(make_items(2), 2, 2, 5, "2026-12-06", 0, 2);
     assert(find_label(screen, "已学 5"));
     ui_vocab_grade_result(6, 2);
     assert(find_label(screen, "已学 6"));
 
     // Empty queue is a completed day, not an error.
-    ui_vocab_show_items(NULL, 0, 0, 7, "2026-12-06");
+    ui_vocab_show_items(NULL, 0, 0, 7, "2026-12-06", 0, 0);
     assert(ui_vocab_state() == UI_VOCAB_DONE);
     assert(find_label(screen, "今日完成"));
     assert(find_label(screen, "已学 7 / 共 7"));
+
+    // Pagination: a 100-word day arrives 25 words at a time. The page end asks
+    // for the next page (loading + next_page flag) and progress counts against
+    // the full total, not the current page.
+    ui_vocab_show_items(make_items(2), 2, 100, 0, "2026-12-06", 0, 2);
+    assert(ui_vocab_state() == UI_VOCAB_WORD);
+    assert(find_label(screen, "1/100"));
+    ui_vocab_result_t page = ui_vocab_key(UI_PLAY_UP);
+    assert(page.action == UI_VOCAB_GRADE && !page.next_page);
+    page = ui_vocab_key(UI_PLAY_UP);
+    assert(page.action == UI_VOCAB_GRADE && page.next_page);
+    assert(ui_vocab_state() == UI_VOCAB_LOADING);
+    assert(find_label(screen, "加载中…"));
+    ui_vocab_show_items(make_items(2), 2, 100, 2, "2026-12-06", 2, 4);
+    assert(ui_vocab_state() == UI_VOCAB_WORD);
+    assert(find_label(screen, "3/100"));
+    ui_vocab_show_items(make_items(2), 2, 100, 98, "2026-12-06", 98, 100);
+    assert(find_label(screen, "99/100"));
+    page = ui_vocab_key(UI_PLAY_UP);
+    assert(!page.next_page);
+    page = ui_vocab_key(UI_PLAY_UP);
+    assert(page.action == UI_VOCAB_GRADE && !page.next_page);
+    assert(ui_vocab_state() == UI_VOCAB_DONE);
+    assert(find_label(screen, "今日完成"));
+    assert(find_label(screen, "100/100"));
+    assert(find_label(screen, "已学 100 / 共 100"));
 
     // Network, service and memory errors share the retry/exit key map.
     ui_vocab_show_error(VOCAB_ERROR_NETWORK);
@@ -215,7 +241,7 @@ int main(void) {
     assert(ui_vocab_key(UI_PLAY_BACK).action == UI_VOCAB_EXIT);
 
     // The page really paints and closing restores the retained screen exactly.
-    ui_vocab_show_items(make_items(1), 1, 1, 0, "2026-12-06");
+    ui_vocab_show_items(make_items(1), 1, 1, 0, "2026-12-06", 0, 1);
     lv_refr_now(NULL);
     assert(memcmp(baseline, overlay_frame, sizeof baseline));
     ui_vocab_close();
@@ -235,7 +261,7 @@ int main(void) {
     unsigned peak = 0;
     for (unsigned i = 0; i < 30; ++i) {
         ui_vocab_open();
-        ui_vocab_show_items(make_items(3), 3, 3, 0, "2026-12-06");
+        ui_vocab_show_items(make_items(3), 3, 3, 0, "2026-12-06", 0, 3);
         ui_vocab_key(UI_PLAY_UP);
         lv_refr_now(NULL);
         ui_vocab_close();
