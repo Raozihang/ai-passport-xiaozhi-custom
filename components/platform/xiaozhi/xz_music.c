@@ -7,6 +7,7 @@
 // page or its playback is left; returning to the radio therefore starts from
 // the same heap budget as before this feature.
 #include "esp_http_client.h"
+#include "esp_netif.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -42,6 +43,17 @@ static void publish(media_state_t state, unsigned count) {
 
 static void fetch(void *argument) {
     (void)argument;
+    // Root cause of the boot/music crash: opening this page before any network
+    // owner ran esp_netif_init() made lwIP assert (tcpip_send_msg_wait_sem).
+    // Without a live station there is nothing to fetch, so report it instead of
+    // touching sockets at all.
+    if (!xiaozhi_wifi_online()) {
+        publish(MEDIA_STATE_NET_ERROR, 0);
+        atomic_store(&s_running, false);
+        vTaskDelete(NULL);
+        return;
+    }
+    esp_netif_init(); // idempotent; the voice worker normally does this first
     media_list_t list;
     media_list_init(&list, s_tracks, MEDIA_TRACK_MAX, XZ_MUSIC_ORIGIN);
     esp_http_client_config_t config = {.url = XZ_MUSIC_ORIGIN "/music/list.json",
