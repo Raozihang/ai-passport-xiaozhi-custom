@@ -112,6 +112,18 @@ add_executable(test_games_ui test_games_ui.c
 target_include_directories(test_games_ui PRIVATE "${PRESENTATION}/include" "${SERVICES}/include")
 target_compile_definitions(test_games_ui PRIVATE UI_GAMES_PREVIEW=1)
 target_link_libraries(test_games_ui PRIVATE lvgl m)
+# 「更多游戏」合集:列表页 + 10 个游戏页,真实服务层逻辑 + 生产页面外壳。
+add_executable(test_minigames_ui test_minigames_ui.c
+    "${PRESENTATION}/src/ui_theme.c" "${PRESENTATION}/src/ui_minigames.c"
+    "${SERVICES}/src/minigames.c"
+    "${PASSPORT_FONT_DIR}/ui_font_body.c" "${PASSPORT_FONT_DIR}/ui_font_title.c"
+    "${PASSPORT_FONT_DIR}/ui_font_caption.c" "${PASSPORT_FONT_DIR}/ui_font_book.c"
+    "${PRESENTATION}/src/lv_font_cn_16.c" "${PRESENTATION}/src/lv_font_cn_24.c"
+    "${PRESENTATION}/src/passport_font_blocks.c" "${PRESENTATION}/vendor/puff/puff.c")
+target_include_directories(test_minigames_ui PRIVATE "${PRESENTATION}/include" "${SERVICES}/include")
+target_compile_definitions(test_minigames_ui PRIVATE UI_MG_PREVIEW=1)
+target_compile_options(test_minigames_ui PRIVATE -UNDEBUG)
+target_link_libraries(test_minigames_ui PRIVATE lvgl m ZLIB::ZLIB)
 add_test(NAME minigames_navigation COMMAND test_minigames_ui)
 add_executable(test_tools_ui test_tools_ui.c
     "${PRESENTATION}/src/ui_theme.c" "${PRESENTATION}/src/ui_tools.c"

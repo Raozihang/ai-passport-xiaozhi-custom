@@ -181,6 +181,18 @@ static void child_exited(void *user) {
     atomic_store(&abort_microphone, true);
     ui_plays_menu();
 }
+// Toolbox opened straight from the home grid: back returns to the grid, while
+// the menu entry keeps the usual "back to the plays menu" behaviour.
+static void tools_exited(void *user) {
+    if (home_available && play_origin == PLAY_HOME) {
+        atomic_store(&active, PLAY_HOME);
+        atomic_fetch_add(&input_generation, 1);
+        atomic_store(&abort_microphone, true);
+        ui_home_show_grid();
+        return;
+    }
+    child_exited(user);
+}
 static void score_event(int score, void *user) {
     (void)user;
     taskENTER_CRITICAL(&score_guard);
@@ -293,7 +305,7 @@ static bool launch(int play) {
         int saved_best = atomic_load(&best_score);
         ui_minigames_open(saved_best > 0 ? (unsigned)saved_best : 0, child_exited, NULL);
     } else if (play == UI_PLAY_TOOLS) {
-        ui_tools_open(child_exited, NULL);
+        ui_tools_open(tools_exited, NULL);
     } else if (play == UI_PLAY_ADS) {
         // Direct entry: no confirmation page, the worker starts the AP as soon
         // as the voice stack reports stopped.
@@ -498,6 +510,12 @@ static void button(const play_event_t *event) {
             post(EVENT_SELECT, UI_PLAY_ADS, 0);
             return;
         }
+        else if (home_action == UI_HOME_TOOLS) {
+            play_origin = PLAY_HOME;
+            platform_lvgl_unlock();
+            post(EVENT_SELECT, UI_PLAY_TOOLS, 0);
+            return;
+        }
         platform_lvgl_unlock();
         return;
     }
@@ -688,6 +706,17 @@ static void button(const play_event_t *event) {
         ui_games_key(game_key);
         return;
     }
+    if (mode == UI_PLAY_MORE) {
+        ui_mg_key_t mg_key;
+        if (index == 0 && kind == HAL_BTN_CLICK) mg_key = UI_MG_KEY_UP;
+        else if (index == 1 && kind == HAL_BTN_CLICK) mg_key = UI_MG_KEY_DOWN;
+        else if (index == 0 && kind == HAL_BTN_DOUBLE) mg_key = UI_MG_KEY_LEFT;
+        else if (index == 1 && kind == HAL_BTN_DOUBLE) mg_key = UI_MG_KEY_RIGHT;
+        else if (index == 2 && kind == HAL_BTN_CLICK) mg_key = UI_MG_KEY_OK;
+        else if (index == 2 && kind == HAL_BTN_LONG) mg_key = UI_MG_KEY_BACK;
+        else if (index == 0 && kind == HAL_BTN_LONG) mg_key = UI_MG_KEY_UP_HOLD;
+        else if (index == 1 && kind == HAL_BTN_LONG) mg_key = UI_MG_KEY_DOWN_HOLD;
+        else return;
         ui_minigames_key(mg_key);
         return;
     }

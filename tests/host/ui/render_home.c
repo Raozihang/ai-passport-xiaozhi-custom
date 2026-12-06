@@ -149,6 +149,10 @@ int main(int argc, char **argv) {
     ui_home_media_close();
     ui_home_show_grid();
 
+    grid_select(10); /* toolbox tile focused (11th grid entry) */
+    settle(220);
+    screenshot("app-grid-tools-focus");
+
     grid_select(6); /* settings tile focused */
     settle(220);
     screenshot("app-grid-settings-focus");

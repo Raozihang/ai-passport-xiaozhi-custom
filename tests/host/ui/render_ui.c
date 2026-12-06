@@ -191,6 +191,16 @@ int main(int argc, char **argv) {
         ui_xiaozhi_update(&v,NULL);screenshot("radio-return");
         ui_xiaozhi_close();return 0;
     }
+    if(getenv("PLAYS_PREVIEW_ONLY")) {
+        ui_plays_open(NULL, NULL, NULL);
+        screenshot("plays-menu");
+        for (unsigned i = 0; i < 7; ++i) {
+            ui_plays_menu_key(UI_PLAY_DOWN);
+            lv_tick_inc(40); lv_timer_handler();
+        }
+        screenshot("plays-menu-tools");
+        return 0;
+    }
     if(getenv("MINIGAMES_PREVIEW_ONLY")) {
         static const char *const names[] = {"minigames-list", "mini-tetris", "mini-breakout",
             "mini-mines", "mini-gomoku", "mini-memory", "mini-whack", "mini-shooter",

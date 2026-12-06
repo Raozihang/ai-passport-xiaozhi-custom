@@ -5,7 +5,7 @@
 //                  checked-in CC BY-SA 3.0 artwork, tinted at draw time, with
 //                  idle / listening / thinking / talking expressions, a soft
 //                  breathing drift), name plate, greeting bubble, status pill;
-//   * app grid   : 4x3 grid with 9 entries, DOWN flips from the heart page,
+//   * app grid   : 4x3 grid with 11 entries, DOWN flips from the heart page,
 //                  UP / long-OK flips back. The grid is painted, not built
 //                  from objects, so the whole home costs a handful of objects.
 // The heart page's OK enters the existing XiaoZhi voice page; expressions are
@@ -20,27 +20,31 @@
 #include <string.h>
 #include <time.h>
 
-#define ITEM_COUNT 10
+#define ITEM_COUNT 11
+#define ITEM_COLS 4
+#define ITEM_ROWS ((ITEM_COUNT + ITEM_COLS - 1) / ITEM_COLS)
 enum { ITEM_XIAOZHI, ITEM_CARD, ITEM_VOCAB, ITEM_GAME, ITEM_RADIO,
-       ITEM_MUSIC, ITEM_SETTINGS, ITEM_WEATHER, ITEM_ABOUT, ITEM_ADS };
+       ITEM_MUSIC, ITEM_SETTINGS, ITEM_WEATHER, ITEM_ABOUT, ITEM_ADS, ITEM_TOOLS };
 enum { PAGE_HEART = 0, PAGE_GRID = 1 };
 
 static const char *const item_label[ITEM_COUNT] = {
     "对话", "名片", "单词", "游戏", "电台",
-    "音乐", "设置", "天气", "关于", "热点"
+    "音乐", "设置", "天气", "关于", "热点", "工具"
 };
 static const char *const item_symbol[ITEM_COUNT] = {
     LV_SYMBOL_AUDIO, LV_SYMBOL_IMAGE, LV_SYMBOL_EDIT, LV_SYMBOL_PLAY,
     LV_SYMBOL_BARS, LV_SYMBOL_VOLUME_MAX, LV_SYMBOL_SETTINGS,
-    LV_SYMBOL_TINT, LV_SYMBOL_LIST, LV_SYMBOL_WIFI
+    LV_SYMBOL_TINT, LV_SYMBOL_LIST, LV_SYMBOL_WIFI, LV_SYMBOL_DIRECTORY
 };
 static const uint32_t item_fill[ITEM_COUNT] = {
     SKIN_BLUE_SOFT, SKIN_PINK_SOFT, SKIN_MINT, 0xFFF0C8,
-    0xE9E2F8, 0xFFE6EE, 0xEDE8F5, 0xFFF3D6, SKIN_LAV_SOFT, SKIN_MINT
+    0xE9E2F8, 0xFFE6EE, 0xEDE8F5, 0xFFF3D6, SKIN_LAV_SOFT, SKIN_MINT,
+    0xE3F0E8
 };
 static const uint32_t item_edge[ITEM_COUNT] = {
     SKIN_BLUE_DEEP, SKIN_PINK_DEEP, SKIN_MINT_DEEP, 0xD9A853,
-    SKIN_LAV_DEEP, SKIN_PINK_DEEP, SKIN_LAV_DEEP, 0xD9A853, SKIN_MINT_DEEP, SKIN_MINT_DEEP
+    SKIN_LAV_DEEP, SKIN_PINK_DEEP, SKIN_LAV_DEEP, 0xD9A853, SKIN_MINT_DEEP,
+    SKIN_MINT_DEEP, SKIN_MINT_DEEP
 };
 // XiaoZhi states used by the expression set: idle / listening / thinking /
 // talking. UP cycles them on the heart page; the live voice view can drive the
@@ -614,8 +618,10 @@ static ui_home_action_t activate(void) {
     case ITEM_XIAOZHI: return UI_HOME_XIAOZHI;
     case ITEM_CARD: return UI_HOME_CARD;
     case ITEM_VOCAB: return UI_HOME_VOCAB;
+    case ITEM_GAME: return UI_HOME_PLAYS;
     case ITEM_RADIO: return UI_HOME_RADIO;
     case ITEM_MUSIC: return UI_HOME_MUSIC;
+    case ITEM_TOOLS: return UI_HOME_TOOLS;
     case ITEM_ADS: return UI_HOME_ADS;
     case ITEM_SETTINGS: info_open(false); return UI_HOME_NONE;
     case ITEM_ABOUT: info_open(true); return UI_HOME_NONE;
@@ -629,32 +635,31 @@ static ui_home_action_t activate(void) {
 }
 
 static ui_home_action_t grid_key(ui_play_key_t key) {
-    unsigned row = H.selection / 4, col = H.selection % 4;
+    unsigned row = H.selection / ITEM_COLS, col = H.selection % ITEM_COLS;
     switch (key) {
     case UI_PLAY_UP:
         if (row == 0) { show_page(PAGE_HEART); return UI_HOME_NONE; }
-        H.selection = row == 2 ? (col < 2 ? 4 + col : 7) : col;
-        lv_obj_invalidate(H.grid_canvas);
-        return UI_HOME_NONE;
+        H.selection = (row - 1) * ITEM_COLS + col;
+        break;
     case UI_PLAY_DOWN:
-        if (row == 0) H.selection = 4 + col;              // first -> second row
-        else if (row == 1) H.selection = 8 + (col < 2 ? col : 1); // last row: two tiles
-        else H.selection = col;                           // last -> first row
-        lv_obj_invalidate(H.grid_canvas);
-        return UI_HOME_NONE;
+        if (row == ITEM_ROWS - 1) H.selection = col;      // last -> first row
+        else H.selection = (row + 1) * ITEM_COLS + col;
+        if (H.selection >= ITEM_COUNT) H.selection = ITEM_COUNT - 1;
+        break;
     case UI_PLAY_UP_DOUBLE:
     case UI_PLAY_DOWN_DOUBLE: {
-        unsigned count = row == 2 ? 2 : 4;
+        unsigned count = (row == ITEM_ROWS - 1) ? ITEM_COUNT - row * ITEM_COLS : ITEM_COLS;
         int delta = key == UI_PLAY_UP_DOUBLE ? -1 : 1;
         col = (unsigned)(((int)col + delta + (int)count) % (int)count);
-        H.selection = row * 4 + col;
-        lv_obj_invalidate(H.grid_canvas);
-        return UI_HOME_NONE;
+        H.selection = row * ITEM_COLS + col;
+        break;
     }
     case UI_PLAY_OK: return activate();
     case UI_PLAY_BACK: show_page(PAGE_HEART); return UI_HOME_NONE;
     default: return UI_HOME_NONE;
     }
+    lv_obj_invalidate(H.grid_canvas);
+    return UI_HOME_NONE;
 }
 
 ui_home_action_t ui_home_key(ui_play_key_t key) {

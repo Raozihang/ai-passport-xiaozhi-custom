@@ -109,9 +109,9 @@ int main(void) {
     assert(press(UI_PLAY_UP_DOUBLE) == UI_HOME_NONE && ui_home_selection() == 0);
     assert(press(UI_PLAY_UP_DOUBLE) == UI_HOME_NONE && ui_home_selection() == 3);
     assert(press(UI_PLAY_DOWN) == UI_HOME_NONE && ui_home_selection() == 7);
-    assert(press(UI_PLAY_DOWN) == UI_HOME_NONE && ui_home_selection() == 9);
-    assert(press(UI_PLAY_UP) == UI_HOME_NONE && ui_home_selection() == 5);
-    assert(press(UI_PLAY_UP) == UI_HOME_NONE && ui_home_selection() == 1);
+    assert(press(UI_PLAY_DOWN) == UI_HOME_NONE && ui_home_selection() == 10);
+    assert(press(UI_PLAY_UP) == UI_HOME_NONE && ui_home_selection() == 6);
+    assert(press(UI_PLAY_UP) == UI_HOME_NONE && ui_home_selection() == 2);
     // Tenth tile: the own-AP WiFi advertisement mode entry.
     grid_select(9);
     assert(press(UI_PLAY_OK) == UI_HOME_ADS);
@@ -134,8 +134,15 @@ int main(void) {
     assert(press(UI_PLAY_BACK) == UI_HOME_NONE);
     assert(ui_home_is_active() && ui_home_page() == 1);
 
-    // Placeholder tiles show a notice and never leave the page.
+    // 游戏 tile: opens the existing plays menu; 工具 tile: opens the toolbox.
     grid_select(3);
+    assert(press(UI_PLAY_OK) == UI_HOME_PLAYS);
+    assert(ui_home_is_active() && ui_home_page() == 1);
+    grid_select(10);
+    assert(press(UI_PLAY_OK) == UI_HOME_TOOLS);
+    assert(ui_home_is_active() && ui_home_page() == 1);
+    // Placeholder tile (天气) shows a notice and never leaves the page.
+    grid_select(7);
     assert(press(UI_PLAY_OK) == UI_HOME_NONE);
     assert(ui_home_is_active() && ui_home_page() == 1);
     lv_tick_inc(2000);

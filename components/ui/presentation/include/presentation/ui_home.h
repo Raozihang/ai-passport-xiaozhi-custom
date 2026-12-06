@@ -4,7 +4,7 @@
 //   * heart page : large programmatic half-body XiaoZhi companion, name plate,
 //                  speech bubble and a floating status pill (time / network /
 //                  battery). OK enters the existing XiaoZhi voice page;
-//   * app grid   : 4x3 application grid (9 entries), DOWN on the heart page
+//   * app grid   : 4x3 application grid (11 entries), DOWN on the heart page
 //                  flips to it, UP / long-OK returns to the heart page.
 // Child pages (voice, plays, name card, vocabulary, city radio, my music) are
 // opened by the app worker; settings/about are light pages owned by this module.
@@ -30,6 +30,7 @@ typedef enum {
     UI_HOME_MEDIA_RETRY,       // retry the music playlist request
     UI_HOME_MEDIA_EXIT,        // leave the media list, back to the app grid
     UI_HOME_ADS,       // open the WiFi advertisement (own-AP portal) mode
+    UI_HOME_TOOLS,     // app worker opens the stopwatch/calendar/world-clock toolbox
 } ui_home_action_t;
 
 // Builds both pages on first call and loads the heart page.

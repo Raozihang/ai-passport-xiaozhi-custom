@@ -347,6 +347,28 @@ void ui_minigames_open(unsigned best, ui_minigames_exit_cb_t exit, void *user) {
 }
 void ui_minigames_key(ui_mg_key_t key) { ++mg_keys; last_mg_key = key; }
 void ui_minigames_pause_for_sleep(void) { ++mg_sleep_pauses; }
+// WiFi advertisement (own-AP portal) boundary doubles: the worker owns the
+// transition and persistence calls, the page/engine are real on device only.
+static bool fake_ads_running;
+bool ui_ads_open(void) { assert(lock_depth()); return true; }
+void ui_ads_close(void) { assert(lock_depth()); }
+ui_ads_action_t ui_ads_key(ui_play_key_t key) { (void)key; return UI_ADS_NONE; }
+void ui_ads_set_view(const ui_ads_view_t *view) { (void)view; }
+bool ui_ads_enabled(void) { return true; }
+unsigned ui_ads_interval(void) { return 30; }
+bool wifi_ads_start(void) { fake_ads_running = true; return true; }
+void wifi_ads_stop(void) { fake_ads_running = false; }
+bool wifi_ads_running(void) { return fake_ads_running; }
+void wifi_ads_view(wifi_ads_view_t *view) { memset(view, 0, sizeof *view); }
+bool wifi_ads_set_enabled(bool enabled) { (void)enabled; return true; }
+bool wifi_ads_set_interval(unsigned seconds) { (void)seconds; return true; }
+void wifi_ads_step(int direction) { (void)direction; }
+// Toolbox page boundary doubles.
+void ui_tools_open(ui_tools_exit_cb_t exit, void *user) {
+    assert(lock_depth()); (void)exit; (void)user;
+}
+void ui_tools_key(ui_tools_key_t key) { (void)key; }
+void ui_tools_pause_for_sleep(void) {}
 static void home(void *user) { (void)user; home_exits++; }
 static void pump(void) { if (!setjmp(idle)) worker_task(NULL); }
 static void steps(unsigned count) { empty_steps = count; pump(); }
