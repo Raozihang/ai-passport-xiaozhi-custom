@@ -65,7 +65,9 @@ void vocab_ascii_copy(char *out, size_t cap, const char *src);
 // "se"/"sz" key/value pairs (the bodies this page does not use). Output stays
 // valid JSON for cJSON. Returns false on overflow or a contract violation
 // (a non-string se/sz value, unbalanced containers, or a truncated stream).
-#define VOCAB_JSON_FILTER_CAP 6144
+// Compact (se/sz-stripped) session body cap. A 50-word queue filters to about
+// 6.2 KiB (~124 B/word), so 9 KiB keeps headroom for long Chinese glosses.
+#define VOCAB_JSON_FILTER_CAP 9216
 typedef struct {
     char *out;
     size_t cap, len;

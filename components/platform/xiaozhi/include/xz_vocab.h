@@ -6,15 +6,18 @@
 // Vocabulary page client for https://socializing.rzh.email/vocab/api.
 //
 // The page never blocks the LVGL/voice workers: one long-lived FreeRTOS task
-// owns NVS identity, HTTPS and cJSON, and every result crosses back through a
-// FreeRTOS queue as xz_vocab_event_t. The app worker (which holds the LVGL
+// owns NVS identity, HTTP/HTTPS and cJSON, and every result crosses back through
+// a FreeRTOS queue as xz_vocab_event_t. The app worker (which holds the LVGL
 // lock) drains it with xz_vocab_poll() and updates the existing labels.
 //
 // The token is the day-to-day identity of the card and is kept in the default
 // "nvs" partition. First use registers the device MAC and shows the returned
 // pairing code; the user confirms with OK before the first session is fetched.
 
-#define XZ_VOCAB_MAX_ITEMS 40
+// Server queue is configurable in the app (20/30/40/50 by default 30). 50 is
+// the protocol cap; the item array is a transient session allocation (50 x
+// sizeof(vocab_item_t) = 8.1 KiB) freed when the page closes.
+#define XZ_VOCAB_MAX_ITEMS 50
 
 typedef enum {
     XZ_VOCAB_EVENT_PAIRING = 0,  // code[] holds the pairing code

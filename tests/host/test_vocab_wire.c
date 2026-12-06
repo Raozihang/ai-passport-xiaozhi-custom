@@ -2,6 +2,7 @@
 // The filter is the memory-critical part on a C3 without PSRAM: it has to keep
 // the retained body valid JSON while removing the se/sz example sentences.
 #include "services/vocab_wire.h"
+#include "xz_vocab.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -171,6 +172,53 @@ static void check_json_random_access(void) {
     assert(!strcmp(element, "{\"t\":\"a\\\"]b\",\"i\":5}"));
 }
 
+static void check_capacity_50_items(void) {
+    // The server queue is configurable up to 50 words (default 30). The client
+    // cap and the compact-body buffer must match that protocol limit.
+    assert(VOCAB_JSON_FILTER_CAP == 9216);
+    assert(XZ_VOCAB_MAX_ITEMS == 50);
+    assert((size_t)XZ_VOCAB_MAX_ITEMS * sizeof(vocab_item_t) < VOCAB_JSON_FILTER_CAP * 2);
+
+    // Realistic 50-word server body, still containing the se/sz examples that
+    // the page strips in flight.
+    static char body[24000];
+    size_t n = 0;
+    n += (size_t)snprintf(body + n, sizeof body - n,
+                          "{\"date\":\"2026-12-06\",\"book\":\"cet46\",\"total\":50,\"done\":0,"
+                          "\"code\":\"ABC123\",\"items\":[");
+    for (unsigned i = 0; i < 50; ++i) {
+        n += (size_t)snprintf(
+            body + n, sizeof body - n,
+            "%s{\"i\":%u,\"w\":\"system\",\"p\":\"/'sistem/\","
+            "\"t\":\"系统；制度；体系；方法；组织；装置；网络\","
+            "\"se\":\"The system will be ready when the network is available again.\","
+            "\"sz\":\"当网络恢复可用时，系统会重新准备就绪并同步学习记录。\"}",
+            i ? "," : "", i + 1);
+    }
+    n += (size_t)snprintf(body + n, sizeof body - n, "]}");
+    assert(n < sizeof body);
+
+    static char out[VOCAB_JSON_FILTER_CAP];
+    vocab_json_filter_t filter;
+    vocab_json_filter_init(&filter, out, sizeof out);
+    assert(vocab_json_filter_push(&filter, body, n));
+    assert(vocab_json_filter_complete(&filter));
+    assert(vocab_json_filter_size(&filter) < VOCAB_JSON_FILTER_CAP);
+    assert(!strstr(out, "\"se\"") && !strstr(out, "\"sz\""));
+    assert(strstr(out, "\"total\":50"));
+    assert(vocab_json_items_count(out) == 50);
+
+    char envelope[256];
+    assert(vocab_json_envelope(out, envelope, sizeof envelope));
+    assert(strstr(envelope, "\"total\":50"));
+    vocab_json_items_t it;
+    assert(vocab_json_items_begin(out, &it));
+    char element[512];
+    unsigned seen = 0;
+    while (vocab_json_items_next(&it, element, sizeof element)) ++seen;
+    assert(seen == 50);
+}
+
 static void check_filter(void) {
     char out[VOCAB_JSON_FILTER_CAP];
     const char *expect;
@@ -257,6 +305,7 @@ int main(void) {
     check_ascii();
     check_attempt_plan();
     check_json_random_access();
+    check_capacity_50_items();
     check_filter();
     printf("vocab_wire PASS: HTTP-first attempt plan (HTTP 4s/4s then HTTPS 15s/15s, "
            "301/308 switches to HTTPS), token, phonetic, "

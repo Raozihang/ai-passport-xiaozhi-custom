@@ -562,6 +562,89 @@ static bool wifi_quiesce(atomic_bool *cancel, int64_t deadline) {
   }
   return false;
 }
+// Home networks often run several APs with one SSID (AC+AP roaming); the STA
+// otherwise tends to stay on whichever BSSID it associates with first, even a
+// much weaker one. Before connecting, scan for the same SSID and pin the
+// strongest BSSID. Any scan problem falls back to normal automatic selection.
+#define WIFI_BSSID_SCAN_MIN_HEAP 20480u
+#define WIFI_BSSID_SCAN_TIMEOUT_MS 3000
+static bool connect_pinned_bssid;
+
+static bool wifi_pick_bssid(const wifi_config_t *config, uint8_t bssid[6], int *rssi,
+                            int *second_rssi, unsigned *matches) {
+  if (!config->sta.ssid[0]) return false;
+  // The provisioning phone stays connected to our soft-AP; a scan there could
+  // disturb the setup session, so BSSID pinning is only used on plain STA
+  // connections (boot reconnect / saved-profile connect).
+  if (atomic_load(&portal_clients)) {
+    ESP_LOGI("wifi", "配网客户端在线，跳过 BSSID 扫描");
+    return false;
+  }
+  size_t heap = esp_get_free_heap_size();
+  if (heap < WIFI_BSSID_SCAN_MIN_HEAP) {
+    ESP_LOGI("wifi", "跳过 BSSID 扫描：堆 %u < %u，改用自动选择", (unsigned)heap,
+             (unsigned)WIFI_BSSID_SCAN_MIN_HEAP);
+    return false;
+  }
+  wifi_scan_config_t scan = {
+      .ssid = (uint8_t *)config->sta.ssid,
+      .show_hidden = false,
+      .scan_type = WIFI_SCAN_TYPE_ACTIVE,
+      .scan_time.active = {.min = 60, .max = 120},
+  };
+  // Restrict to the channel last used with this SSID when known; only a fresh
+  // SSID needs the full channel sweep (still bounded by the 3 s timeout).
+  if (recent_ap.primary >= 1 && recent_ap.primary <= 13 &&
+      !memcmp(config->sta.ssid, recent_ap.ssid, 32))
+    scan.channel = recent_ap.primary;
+  esp_err_t e = esp_wifi_scan_start(&scan, false);
+  if (e != ESP_OK) {
+    ESP_LOGW("wifi", "BSSID 扫描启动失败 err=%s，改用自动选择", esp_err_to_name(e));
+    return false;
+  }
+  uint16_t count = 0;
+  int64_t until = wifi_now_ms() + WIFI_BSSID_SCAN_TIMEOUT_MS;
+  while (wifi_now_ms() < until) {
+    if (esp_wifi_scan_get_ap_num(&count) == ESP_OK) break;
+    vTaskDelay(pdMS_TO_TICKS(50));
+  }
+  if (!count) {
+    (void)esp_wifi_scan_stop();
+    (void)esp_wifi_clear_ap_list();
+    ESP_LOGW("wifi", "BSSID 扫描超时/无结果，改用自动选择");
+    return false;
+  }
+  int best = -128, second = -128;
+  uint8_t best_mac[6] = {0};
+  unsigned found = 0;
+  size_t ssid_len = strnlen((const char *)config->sta.ssid, 32);
+  wifi_ap_record_t record;
+  while (esp_wifi_scan_get_ap_record(&record) == ESP_OK) {
+    size_t len = strnlen((char *)record.ssid, 32);
+    if (record.primary > 14 || len != ssid_len || memcmp(record.ssid, config->sta.ssid, len))
+      continue;
+    ++found;
+    if (record.rssi > best) {
+      second = best;
+      best = record.rssi;
+      memcpy(best_mac, record.bssid, 6);
+    } else if (record.rssi > second) {
+      second = record.rssi;
+    }
+  }
+  // Free the driver's scan list immediately; only the chosen MAC is retained.
+  (void)esp_wifi_clear_ap_list();
+  if (!found) {
+    ESP_LOGW("wifi", "BSSID 扫描未找到同名 SSID，改用自动选择");
+    return false;
+  }
+  memcpy(bssid, best_mac, 6);
+  *rssi = best;
+  *second_rssi = found > 1 ? second : best;
+  *matches = found;
+  return true;
+}
+
 static bool connect_wifi(const wifi_config_t *config, atomic_bool *cancel, int64_t deadline) {
   if (!wifi_quiesce(cancel, deadline)) return false;
   atomic_store(&connect_failed, false);
@@ -572,6 +655,22 @@ static bool connect_wifi(const wifi_config_t *config, atomic_bool *cancel, int64
                      !memcmp(next.sta.ssid, recent_ap.ssid, 32) ? recent_ap.primary : 0;
   next.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
   next.sta.failure_retry_cnt = 0;
+  next.sta.bssid_set = 0;
+  memset(next.sta.bssid, 0, sizeof next.sta.bssid);
+  connect_pinned_bssid = false;
+  uint8_t best_bssid[6];
+  int best_rssi = 0, second_rssi = 0;
+  unsigned matches = 0;
+  if (!atomic_load(cancel) && wifi_now_ms() < deadline &&
+      wifi_pick_bssid(&next, best_bssid, &best_rssi, &second_rssi, &matches)) {
+    memcpy(next.sta.bssid, best_bssid, 6);
+    next.sta.bssid_set = 1;
+    connect_pinned_bssid = true;
+    ESP_LOGI("wifi",
+             "扫描 找到 %u 个同名AP，选 bssid=%02x:%02x:%02x:%02x:%02x:%02x rssi=%d (次优 %d)",
+             matches, best_bssid[0], best_bssid[1], best_bssid[2], best_bssid[3], best_bssid[4],
+             best_bssid[5], best_rssi, second_rssi);
+  }
   atomic_store(&wifi_connecting, true);
   bool ok = esp_wifi_set_config(WIFI_IF_STA, &next) == ESP_OK;
   if (ok) {
@@ -589,13 +688,8 @@ static void profile_config(const xz_wifi_profile_t *p, wifi_config_t *connected)
   memcpy(connected->sta.ssid, p->ssid, p->ssid_len);
   memcpy(connected->sta.password, p->password, strlen(p->password));
 }
-static bool try_saved(const xz_wifi_profile_t *p, atomic_bool *cancel,
-                      bool has_alternatives, wifi_config_t *connected) {
-  profile_config(p, connected);
-  if (!connect_wifi(connected, cancel, wifi_now_ms() + XZ_WIFI_ATTEMPT_MS)) return false;
-  int64_t start = wifi_now_ms();
-  int64_t full_deadline = start + XZ_WIFI_ATTEMPT_MS;
-  int64_t until = has_alternatives ? start + XZ_WIFI_PROBE_MS : full_deadline;
+static bool wait_for_ip(atomic_bool *cancel, bool has_alternatives, int64_t full_deadline) {
+  int64_t until = has_alternatives ? wifi_now_ms() + XZ_WIFI_PROBE_MS : full_deadline;
   while (!atomic_load(cancel) && !atomic_load(&got_ip)) {
     if (wifi_now_ms() >= until) {
       // A real association can take several seconds to obtain an IP. A late
@@ -605,7 +699,25 @@ static bool try_saved(const xz_wifi_profile_t *p, atomic_bool *cancel,
     }
     vTaskDelay(pdMS_TO_TICKS(50));
   }
-  bool connected_ok = atomic_load(&got_ip) && !atomic_load(cancel) && wifi_current_link();
+  return atomic_load(&got_ip) && !atomic_load(cancel) && wifi_current_link();
+}
+static bool try_saved(const xz_wifi_profile_t *p, atomic_bool *cancel,
+                      bool has_alternatives, wifi_config_t *connected) {
+  profile_config(p, connected);
+  if (!connect_wifi(connected, cancel, wifi_now_ms() + XZ_WIFI_ATTEMPT_MS)) return false;
+  int64_t full_deadline = wifi_now_ms() + XZ_WIFI_ATTEMPT_MS;
+  bool connected_ok = wait_for_ip(cancel, has_alternatives, full_deadline);
+  // The strongest BSSID may vanish between scan and connect (AP radio reset,
+  // roaming). Fall back once to automatic AP selection instead of dead-ending on
+  // the pinned MAC.
+  if (!connected_ok && connect_pinned_bssid && !atomic_load(cancel)) {
+    ESP_LOGW("wifi", "选中的 BSSID 连接失败，清除 bssid_set 改用自动选择重试一次");
+    memset(connected->sta.bssid, 0, sizeof connected->sta.bssid);
+    connected->sta.bssid_set = 0;
+    connect_pinned_bssid = false;
+    if (connect_wifi(connected, cancel, wifi_now_ms() + XZ_WIFI_ATTEMPT_MS))
+      connected_ok = wait_for_ip(cancel, false, wifi_now_ms() + XZ_WIFI_ATTEMPT_MS);
+  }
   if (connected_ok) {
     memset(&recent_ap, 0, sizeof recent_ap);
     (void)esp_wifi_sta_get_ap_info(&recent_ap);

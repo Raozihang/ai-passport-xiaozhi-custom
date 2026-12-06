@@ -29,3 +29,5 @@ play_test(clicker_gate "${SERVICES}/src/clicker_gate.c" "${SERVICES}/src/clicker
 play_test(dodge "${SERVICES}/src/dodge.c")
 play_test(play_runtime "${SERVICES}/src/play_runtime.c")
 play_test(vocab_wire "${SERVICES}/src/vocab_wire.c")
+# The test also asserts the session caps declared in xz_vocab.h.
+target_include_directories(test_vocab_wire PRIVATE "${REPO}/components/platform/xiaozhi/include")

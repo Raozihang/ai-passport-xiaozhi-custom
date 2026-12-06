@@ -81,7 +81,11 @@ static atomic_bool s_busy;
 static atomic_bool s_retire;
 // A network-only first failure is retried once internally (1.5 s later) before
 // the page is told to show the error, so the user does not have to press 确定.
+// VOCAB_ERROR_NETWORK is enum value 0, so a separate "valid" flag is required:
+// comparing the stored value alone would treat "no error" as a network failure.
 static bool s_defer_network_error;
+static bool s_deferred_error_valid;
+static bool s_request_ok;               // a fetch/continue actually succeeded
 static uint8_t s_deferred_error;
 #define VOCAB_WIFI_WAIT_MS 200
 #define VOCAB_WIFI_WAIT_TRIES 25        // 5 s total
@@ -125,6 +129,7 @@ static void post_event(xz_vocab_event_t *event) {
 static void post_error(uint8_t error) {
     if (s_defer_network_error && error == VOCAB_ERROR_NETWORK) {
         s_deferred_error = error;        // the fetch wrapper retries once
+        s_deferred_error_valid = true;
         return;
     }
     xz_vocab_event_t event = {.kind = XZ_VOCAB_EVENT_ERROR, .error = error};
@@ -143,6 +148,7 @@ static void vocab_wait_network(void) {
 }
 
 static void post_pairing(void) {
+    s_request_ok = true;
     xz_vocab_event_t event = {.kind = XZ_VOCAB_EVENT_PAIRING};
     memcpy(event.code, s_code, sizeof event.code);
     post_event(&event);
@@ -150,6 +156,7 @@ static void post_pairing(void) {
 
 static void post_ready(vocab_item_t *items, uint16_t count, uint16_t total, uint16_t done,
                        const char *date) {
+    s_request_ok = true;
     xz_vocab_event_t event = {.kind = XZ_VOCAB_EVENT_READY, .items = items, .count = count,
                               .total = total, .done = done};
     if (date) {
@@ -611,28 +618,32 @@ static void worker_continue(void) {
 
 static void run_fetch_command(uint8_t kind) {
     vocab_wait_network();
-    s_deferred_error = 0;
+    s_request_ok = false;
+    s_deferred_error_valid = false;
     s_defer_network_error = true;
     if (kind == CMD_CONTINUE) worker_continue();
     else worker_fetch();
     s_defer_network_error = false;
-    // One internal retry for a network-class failure: the page keeps showing
-    // "加载中…" instead of making the user press 确定.
-    if (s_deferred_error == VOCAB_ERROR_NETWORK && !atomic_load(&s_cancelled)) {
-        s_deferred_error = 0;
+    // One internal retry for a *complete* network-class failure. A request that
+    // already produced a pairing code / word queue is never retried: the enum
+    // value 0 is NETWORK, hence the explicit "valid" and "request_ok" flags.
+    if (s_deferred_error_valid && !s_request_ok && !atomic_load(&s_cancelled)) {
+        s_deferred_error_valid = false;
         ESP_LOGW(TAG, "网络失败，%u ms 后自动重试一次", (unsigned)VOCAB_RETRY_DELAY_MS);
         vTaskDelay(pdMS_TO_TICKS(VOCAB_RETRY_DELAY_MS));
         if (!atomic_load(&s_cancelled)) {
             vocab_wait_network();
+            s_request_ok = false;
             s_defer_network_error = true;
             if (kind == CMD_CONTINUE) worker_continue();
             else worker_fetch();
             s_defer_network_error = false;
         }
     }
-    if (s_deferred_error) {
+    if (s_request_ok) s_deferred_error_valid = false;   // success always wins
+    if (s_deferred_error_valid) {
         uint8_t error = s_deferred_error;
-        s_deferred_error = 0;
+        s_deferred_error_valid = false;
         post_error(error);
     }
     if (atomic_load(&s_cancelled)) atomic_store(&s_retire, true);
