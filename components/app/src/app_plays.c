@@ -11,6 +11,7 @@
 #include "presentation/ui_plays.h"
 #include "presentation/ui_home.h"
 #include "presentation/ui_game.h"
+#include "presentation/bobo_art.h"
 #include "presentation/ui_games.h"
 #include "presentation/ui_minigames.h"
 #include "presentation/ui_tools.h"
@@ -281,6 +282,18 @@ static bool launch(int play) {
             atomic_store(&active, PLAY_HOME);
             ui_home_show();
             ui_xiaozhi_show_home();
+        } else {
+            ui_plays_menu();
+        }
+        platform_lvgl_unlock();
+        return true;
+    }
+    // The recording layout omits the shared petart pack: keep the menu and
+    // disable Dodge instead of opening a scene with unmapped sprites.
+    if (play == UI_PLAY_DODGE && !bobo_art_ready()) {
+        if (play_origin == PLAY_HOME && home_available) {
+            atomic_store(&active, PLAY_HOME);
+            ui_home_show();
         } else {
             ui_plays_menu();
         }

@@ -68,9 +68,11 @@ bool ota_read_offer(const ota_request_t *request, ota_offer_t *offer) {
 
 // The published image contains erased padding for settings. Only firmware-owned
 // regions participate in an in-place update. Never write the live table.
-enum { BLOCK = 0x10000, SECTOR = 0x1000 };
+// The recording layout reclaims petart/companion, so factory and imgava are the
+// only raw payload partitions; gaps between them are never written.
+enum { BLOCK = 0x10000, SECTOR = 0x1000, PLAN_PARTS = 2 };
 typedef struct {
-    const esp_partition_t *parts[4];
+    const esp_partition_t *parts[PLAN_PARTS];
     uint32_t end, block_size;
     uint8_t table[OTA_TABLE_BYTES];
     uint8_t sector[SECTOR];
@@ -133,18 +135,17 @@ static bool check_app_chunk(app_check_t *c, const uint8_t *data, uint32_t at,
 }
 
 static const esp_partition_t *part_at(const flash_plan_t *p, uint32_t at) {
-    for (unsigned i = 0; i < 4; ++i)
+    for (unsigned i = 0; i < PLAN_PARTS; ++i)
         if (at >= p->parts[i]->address && at - p->parts[i]->address < p->parts[i]->size) return p->parts[i];
     return NULL;
 }
 
 static bool load_plan(flash_plan_t *p, size_t size) {
     static const struct { esp_partition_type_t type; int subtype; const char *name; } ranges[] = {
-        {ESP_PARTITION_TYPE_APP, 0, "factory"}, {ESP_PARTITION_TYPE_DATA, 0x40, "petart"},
-        {ESP_PARTITION_TYPE_DATA, 0x41, "companion"}, {ESP_PARTITION_TYPE_DATA, 0x82, "imgava"}
+        {ESP_PARTITION_TYPE_APP, 0, "factory"}, {ESP_PARTITION_TYPE_DATA, 0x82, "imgava"}
     };
     uint32_t end = OTA_APP_OFFSET;
-    for (unsigned i = 0; i < 4; ++i) {
+    for (unsigned i = 0; i < PLAN_PARTS; ++i) {
         const esp_partition_t *part = esp_partition_find_first(ranges[i].type, ranges[i].subtype, ranges[i].name);
         if (!part || part->address < end || part->address >= OTA_JOURNAL || (part->address | part->size) % SECTOR ||
             !part->size || part->size > OTA_JOURNAL - part->address) return false;
@@ -152,7 +153,7 @@ static bool load_plan(flash_plan_t *p, size_t size) {
         end = part->address + part->size;
     }
     p->end = end;
-    return p->parts[0]->address == OTA_APP_OFFSET && size >= p->parts[3]->address + 16 &&
+    return p->parts[0]->address == OTA_APP_OFFSET && size >= p->parts[PLAN_PARTS - 1]->address + 16 &&
            size <= end && esp_flash_read(NULL, p->table, OTA_TABLE_OFFSET, sizeof p->table) == ESP_OK;
 }
 

@@ -44,5 +44,14 @@ target_compile_definitions(test_wifi_ads PRIVATE WIFI_ADS_HOST_TEST=1)
 target_compile_options(test_wifi_ads PRIVATE -UNDEBUG)
 add_test(NAME wifi_ads COMMAND test_wifi_ads)
 
+# Recording store: RAM-backed backend exercises the same bounded, serialized
+# append/hand-off logic the SPIFFS glue uses on the device.
+add_executable(test_recording_store test_recording_store.c
+    "${REPO}/components/platform/platform_esp32/src/recording_store.c")
+target_include_directories(test_recording_store PRIVATE
+    "${REPO}/components/platform/platform_esp32/include")
+target_compile_options(test_recording_store PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+add_test(NAME recording_store COMMAND test_recording_store)
+
 # The test also asserts the session caps declared in xz_vocab.h.
 target_include_directories(test_vocab_wire PRIVATE "${REPO}/components/platform/xiaozhi/include")

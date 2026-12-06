@@ -42,8 +42,8 @@ def plan(folder, read):
     check(read(helpers["JOURNAL"], 4) == b"\xff" * 4, "卡上已有未完成的安装。请先用原安装器完成恢复。")
     current = revision(read(0x10000, 112))
     check(kit["mobile-recovery.bin"][288:288+len(CAPABILITY)] == CAPABILITY, "此包中的常驻安装器不含在线更新。")
-    image_names = {"factory": "trae_card.bin", "petart": "petart.bin", "companion": "companion.bin",
-                   "imgava": "imgava.bin", "recovery": "mobile-recovery.bin"}
+    image_names = {"factory": "trae_card.bin", "imgava": "imgava.bin",
+                   "recovery": "mobile-recovery.bin"}
     allowed = {parts[part][2]: (parts[part][3], filename) for part, filename in image_names.items()}
     sums = dict(line.split("  ", 1)[::-1] for line in (folder/"SHA256SUMS").read_text().splitlines())
     files = {}

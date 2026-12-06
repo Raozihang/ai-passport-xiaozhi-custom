@@ -328,6 +328,9 @@ void app_net_resume(void) {}
 void xiaozhi_wifi_disconnect(void) {}
 void ui_game_set_best(int best) { (void)best; }
 void ui_game_open(ui_game_exit_cb_t exit, void *user) { (void)exit; (void)user; }
+// Artwork availability double: production boots keep the legacy pack in the USB
+// layout, so the plays routes stay enabled here.
+bool bobo_art_ready(void) { return true; }
 void ui_game_set_result_cb(ui_game_result_cb_t cb, void *user) { (void)cb; (void)user; }
 void ui_game_key(ui_game_key_t key) { (void)key; }
 void ui_game_pause_for_sleep(void) {}

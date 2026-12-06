@@ -2734,15 +2734,19 @@ void app_run(void) {
 #endif
 
 #if PERIPH_DISPLAY
-    companion_resources_init();
+    const bool companion_ready = companion_resources_init();
     s_disp = platform_create_display(&board);
     /* Validate the entire read-only art pack once, before UI creation and
-     * outside the LVGL lock. Missing/mismatched packs leave safe empty sources. */
+     * outside the LVGL lock. Missing/mismatched packs leave safe empty sources;
+     * the recording layout omits both packs, so this is one WARN and degraded
+     * artwork only, never an error loop. */
     const void *pet_art_data = NULL;
     size_t pet_art_bytes = 0;
-    if (!platform_pet_art_map(&pet_art_data, &pet_art_bytes) ||
-        !bobo_art_bind(pet_art_data, pet_art_bytes)) {
-        ESP_LOGW(TAG, "Shared artwork unavailable: install the matching petart resource for this build");
+    const bool art_ready =
+        platform_pet_art_map(&pet_art_data, &pet_art_bytes) &&
+        bobo_art_bind(pet_art_data, pet_art_bytes);
+    if (!companion_ready || !art_ready) {
+        ESP_LOGW(TAG, "petart/companion resource packs unavailable; artwork features disabled");
     }
     struct _lv_display_t *lvdisp = platform_lvgl_init(s_disp, &board);
     bool first_frame_armed = false;

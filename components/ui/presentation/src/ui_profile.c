@@ -129,8 +129,12 @@ static void avatar_placeholder(bool show) {
     lv_obj_set_pos(box, P.ava_x, P.ava_y);
     lv_obj_set_style_radius(box, 10, 0);
     pixel_sprite_init();
-    lv_obj_t *pet = lv_image_create(box); lv_image_set_src(pet, &bobo_art_wave);
-    lv_obj_set_pos(pet, 8, 30);
+    // The recording layout has no petart pack: keep the placeholder plate and
+    // caption but skip the image when the sprite has no mapped data.
+    if (bobo_art_wave.data && bobo_art_wave.data_size) {
+        lv_obj_t *pet = lv_image_create(box); lv_image_set_src(pet, &bobo_art_wave);
+        lv_obj_set_pos(pet, 8, 30);
+    }
     ui_theme_text(box, "你好，旅伴", 8, 123, 83, &ui_font_body, UI_MUTED);
     P.ava_ph = box;
 }
