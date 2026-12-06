@@ -16,10 +16,11 @@
  *   1700-2130 ms  NOKIA wordmark fades in and settles upward by 6 px
  *   2030-2460 ms  CONNECTING PEOPLE fades in
  *   2460-3200 ms  hold; the timer pauses and the overlay keeps the brand frame
- * Only six Flash-mapped A4 masks are used: the entering hands carry a single
- * silhouette tint, the clasp is a calibrated skin base plus shadow mask stacked
- * on top. A frame change is only a position and opacity write, so this module
- * keeps no decoded frame buffer and performs no per-frame heap allocation. */
+ * Eight Flash-mapped A4 masks are used.  Every hand and the clasp is a
+ * calibrated skin base plus a shadow mask stacked immediately above it, so the
+ * entering hands are already in colour and the cross-fade never changes tint.
+ * A frame change is only a position and opacity write, so this module keeps no
+ * decoded frame buffer and performs no per-frame heap allocation. */
 #define BOOT_ANIM_MS 3200u
 #define HAND_L_IN_START_MS 100u
 #define HAND_L_IN_MS 1050u /* arrives at 1150 ms */
@@ -36,7 +37,8 @@
 #define HAND_R_START_X (BOOT_CANVAS_W + 2)                   /* 242 */
 
 static struct {
-  lv_obj_t *root, *hand_l, *hand_r, *clasp, *clasp_shadow, *logo, *tagline, *covered;
+  lv_obj_t *root, *hand_l, *hand_l_shadow, *hand_r, *hand_r_shadow, *clasp,
+      *clasp_shadow, *logo, *tagline, *covered;
   lv_timer_t *timer;
   uint32_t started, last_tick, slow_at;
   uint16_t ticks, max_gap;
@@ -101,14 +103,17 @@ static void tick(lv_timer_t *timer) {
     B.ticks++;
   }
   // Hands slide in from just off-screen and meet in the middle at 1150 ms.
+  // Each shadow layer is glued to its base so the hand stays in colour.
   int hand_l_x = slide(HAND_L_START_X, BOOT_HAND_L_X,
                        ease_out(age, HAND_L_IN_START_MS, HAND_L_IN_MS));
   int hand_r_x = slide(HAND_R_START_X, BOOT_HAND_R_X,
                        ease_out(age, HAND_R_IN_START_MS, HAND_R_IN_MS));
   lv_obj_set_pos(B.hand_l, hand_l_x, BOOT_HAND_L_Y);
+  lv_obj_set_pos(B.hand_l_shadow, hand_l_x, BOOT_HAND_L_SHADOW_Y);
   lv_obj_set_pos(B.hand_r, hand_r_x, BOOT_HAND_R_Y);
-  // 60 ms cross-fade to the clasp at 1160-1220 ms. Both clasp layers share one
-  // opacity so the skin base and its shadow always cross-fade together.
+  lv_obj_set_pos(B.hand_r_shadow, hand_r_x, BOOT_HAND_R_SHADOW_Y);
+  // 60 ms cross-fade to the clasp at 1160-1220 ms. Both layers of each hand and
+  // both clasp layers share one opacity so base and shadow always fade together.
   lv_opa_t hands = LV_OPA_COVER;
   lv_opa_t clasp = LV_OPA_TRANSP;
   if (age >= CROSS_START_MS) {
@@ -122,9 +127,13 @@ static void tick(lv_timer_t *timer) {
     }
   }
   lv_obj_set_style_opa(B.hand_l, hands, 0);
+  lv_obj_set_style_opa(B.hand_l_shadow, hands, 0);
   lv_obj_set_style_opa(B.hand_r, hands, 0);
+  lv_obj_set_style_opa(B.hand_r_shadow, hands, 0);
   set_visible(B.hand_l, hands != LV_OPA_TRANSP);
+  set_visible(B.hand_l_shadow, hands != LV_OPA_TRANSP);
   set_visible(B.hand_r, hands != LV_OPA_TRANSP);
+  set_visible(B.hand_r_shadow, hands != LV_OPA_TRANSP);
   lv_obj_set_style_opa(B.clasp, clasp, 0);
   lv_obj_set_style_opa(B.clasp_shadow, clasp, 0);
   set_visible(B.clasp, clasp != LV_OPA_TRANSP);
@@ -169,19 +178,26 @@ bool ui_boot_open(void) {
   lv_obj_set_style_bg_opa(B.root, LV_OPA_COVER, 0);
   lv_obj_remove_flag(B.root, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_event_cb(B.root, drawn, LV_EVENT_DRAW_POST, NULL);
-  // Creation order is the draw order: hands, clasp base, clasp shadow, brand.
-  B.hand_l = make_tinted_image(B.root, &boot_hand_l, BOOT_SILHOUETTE_COLOR);
-  B.hand_r = make_tinted_image(B.root, &boot_hand_r, BOOT_SILHOUETTE_COLOR);
+  // Creation order is the draw order: hand base+shadow pairs, clasp base+shadow,
+  // brand. Each shadow sits directly on its base so the two layers move, fade
+  // and cross-fade together as one coloured hand.
+  B.hand_l = make_tinted_image(B.root, &boot_hand_l, BOOT_SKIN_COLOR);
+  B.hand_l_shadow = make_tinted_image(B.root, &boot_hand_l_shadow, BOOT_SHADOW_COLOR);
+  B.hand_r = make_tinted_image(B.root, &boot_hand_r, BOOT_SKIN_COLOR);
+  B.hand_r_shadow = make_tinted_image(B.root, &boot_hand_r_shadow, BOOT_SHADOW_COLOR);
   B.clasp = make_tinted_image(B.root, &boot_clasp, BOOT_SKIN_COLOR);
   B.clasp_shadow = make_tinted_image(B.root, &boot_clasp_shadow, BOOT_SHADOW_COLOR);
   B.logo = make_tinted_image(B.root, &boot_logo, BOOT_LOGO_COLOR);
   B.tagline = make_tinted_image(B.root, &boot_tagline, BOOT_TAGLINE_COLOR);
-  if (!B.hand_l || !B.hand_r || !B.clasp || !B.clasp_shadow || !B.logo || !B.tagline) {
+  if (!B.hand_l || !B.hand_l_shadow || !B.hand_r || !B.hand_r_shadow || !B.clasp ||
+      !B.clasp_shadow || !B.logo || !B.tagline) {
     ui_boot_close();
     return false;
   }
   lv_obj_set_pos(B.hand_l, HAND_L_START_X, BOOT_HAND_L_Y);
+  lv_obj_set_pos(B.hand_l_shadow, HAND_L_START_X, BOOT_HAND_L_SHADOW_Y);
   lv_obj_set_pos(B.hand_r, HAND_R_START_X, BOOT_HAND_R_Y);
+  lv_obj_set_pos(B.hand_r_shadow, HAND_R_START_X, BOOT_HAND_R_SHADOW_Y);
   lv_obj_set_pos(B.clasp, BOOT_CLASP_X, BOOT_CLASP_Y);
   lv_obj_set_pos(B.clasp_shadow, BOOT_CLASP_SHADOW_X, BOOT_CLASP_SHADOW_Y);
   lv_obj_set_pos(B.logo, BOOT_LOGO_X, BOOT_LOGO_Y + LOGO_SLIDE_PX);

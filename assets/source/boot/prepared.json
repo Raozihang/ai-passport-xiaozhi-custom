@@ -1,5 +1,5 @@
 {
-  "animation": "Nokia-style colour-lite power-on, 240x320, 3.2 s, white background; real-footage hand masks (silhouette entrance), calibrated skin+shadow clasp, public-domain text wordmark",
+  "animation": "Nokia-style colour-lite power-on, 240x320, 3.2 s, white background; real-footage hand masks (skin+shadow colour entrance), calibrated skin+shadow clasp, public-domain text wordmark",
   "source": {
     "hand_masks": {
       "reference": "bilibili BV12Gx56DEbo, first 4 s (fan-made Nokia power-on remix)",
@@ -42,6 +42,32 @@
       "sha256": "e1b00bcc521591d032646b44e8d78b3a3c0db870447044a88802730ac82d42e3",
       "source_sha256": "f983e8e48972e84b2f37fe487fc740d5b56e7627103e03e67f25a7b22b146b51"
     },
+    "hand_l_shadow": {
+      "source": "hand_l_shadow.a4",
+      "source_size": [
+        152,
+        131
+      ],
+      "source_pos": [
+        -2,
+        34
+      ],
+      "crop_top": 43,
+      "crop_bottom": 1,
+      "flash_size": [
+        152,
+        87
+      ],
+      "flash_pos": [
+        -2,
+        77
+      ],
+      "stride": 76,
+      "a4_bytes": 6612,
+      "source_a4_bytes": 9956,
+      "sha256": "6ad9a850bbc112ba846b3b3008fad64093dfcaa994bbefca3fb3cb274b701fb8",
+      "source_sha256": "af7c4ef20f3c2ad802bfb67f82a40c50c0350d45e7f74e14e7e638fd9a919eec"
+    },
     "hand_r": {
       "source": "hand_r_base.a4",
       "source_size": [
@@ -67,6 +93,32 @@
       "source_a4_bytes": 3843,
       "sha256": "e3a04f1d244610dfe1522379d7c94b583ee0ab9fd2eab047df32e9db8c0e8eed",
       "source_sha256": "7c2800647bf97a493e2a1460c0e32144f82cf46da915b2876dae3b23f012e5b7"
+    },
+    "hand_r_shadow": {
+      "source": "hand_r_shadow.a4",
+      "source_size": [
+        122,
+        63
+      ],
+      "source_pos": [
+        122,
+        60
+      ],
+      "crop_top": 3,
+      "crop_bottom": 5,
+      "flash_size": [
+        122,
+        55
+      ],
+      "flash_pos": [
+        122,
+        63
+      ],
+      "stride": 61,
+      "a4_bytes": 3355,
+      "source_a4_bytes": 3843,
+      "sha256": "95245520d2d15727b38a741187134ef49fd7f309cecdac4850207c032fa0797a",
+      "source_sha256": "a6b7115a6c83d3be295084255a2ebbb4dfcb0414da4b7396f7f45c92ef83fa19"
     },
     "clasp": {
       "source": "clasp_base.a4",
@@ -174,7 +226,6 @@
     }
   },
   "colors": {
-    "silhouette": "#3B2F2A",
     "skin": "#E8C1B0",
     "shadow": "#8C5340",
     "logo": "#124191",
@@ -202,10 +253,10 @@
     ]
   },
   "flash": {
-    "masks_total_bytes": 37615,
-    "source_masks_total_bytes": 47544,
-    "previous_masks_total_bytes": 10464,
-    "increment_bytes": 27151
+    "masks_total_bytes": 47582,
+    "source_masks_total_bytes": 61343,
+    "previous_masks_total_bytes": 37615,
+    "increment_bytes": 9967
   },
   "chime": {
     "source": "self-composed four-note bell arpeggio; synthesized here, no recorded audio",
