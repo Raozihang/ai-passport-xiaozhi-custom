@@ -2,6 +2,59 @@
 
 环境：ESP-IDF 5.5.3、C11 编译器、CMake、zlib、Python 3 + Pillow、Node.js/npm。先按 README 配置 ESP-IDF 环境并完成 `idf.py build`，恢复 `dependencies.lock` 锁定的组件；`IDF_PATH` 供原 SDK 广播序列化器及 Unity 测试定位源码。
 
+## 2026-12-06 miniapp 固件瘦身（未烧录）
+
+背景：miniapp 的 `factory` app 分区 `0x2CE000`（2,940,928 B），瘦身前 app 为
+2,938,704 B，仅剩 2,224 B，无法再发布任何改动。
+
+本次改动（均为源码/生成物，不改分区、不改功能路径）：
+
+1. UI 快速字库 4bpp→2bpp：`tools/gen_ui_fonts.py` 对 5 个源派生字面（14/16/20/24/32px）
+   使用 `--bpp 2`，运行时 IPA 面 `ui_font_ipa` 与两级备用字库仍保持 4bpp。同步把源码
+   相对旧字库新增的 167 个字形纳入快速子集（含主题导入提示的 U+00D7 `×`、天气播报的
+   U+2103 `℃`，此前只能落到缺字占位），并按去重契约重生成 `lv_font_cn_16` / `lv_font_cn_24`、
+   `fallback-fonts.json` 与 `tests/host/ui/font_oracle.bin`；字号、行高、基线均未变
+   （title 仍 22/4、body 19/4、caption 15/3、answer 25/4、book 31/4、ipa 19/5）。
+2. 关闭未使用的 34 号 Montserrat：该字体仅被厂测结果页使用，改为同样醒目的 28 号并从
+   `sdkconfig.defaults` 移除 `CONFIG_LV_FONT_MONTSERRAT_34`，省下一整份内置字体；旧宠物页
+   `ui_pet.c` 未参与构建，恢复该页时需改用 28 号。
+
+实测体积（`trae_card.bin`，同一构建目录逐次增量构建）：
+
+| 步骤 | app 字节 | 增量 |
+| --- | --- | --- |
+| 瘦身前（HEAD 8f9a08b） | 2,938,704 | — |
+| 字体 2bpp + 纳入源码新增字形 | 2,891,008 | −47,696 |
+| 关闭 Montserrat 34 | 2,838,704 | −52,304 |
+| 备用字库去重重生成 | 2,836,848 | −1,856 |
+
+最终：**2,836,848 B**（`0x2B4970`），分区余量 **104,080 B（约 101.6 KiB）**，
+SHA-256 `318db50efd8b87762eb3286b5695fba183a9892c1cc690b6f1227c22f0bf84bb`。
+其中 `libpresentation.a` 411,490→361,931 B（UI 字库对象 184,422→136,723 B），
+`liblvgl__lvgl.a` 469,453→417,212 B（Montserrat 34 对象 52,241 B 消失）。
+
+宿主验证（Windows/MinGW，clang 风格断言测试）：
+
+- `tests/host` 核心 CTest 13/13 通过；app plays 输入测试（答案选择/会话/运行期）通过。
+- 背单词页（vocab UI）与 XIAOZHI 页（xiaozhi UI）在真实 2bpp 字库链上全部断言通过。
+- 额外汇跑 `test_plays_navigation`、`test_card_ui`（名片/二维码）、`test_ui_licenses` 通过；
+  离屏 `render_ui` 正常模式 55 帧 + 厂测模式 4 帧全部通过字形覆盖与标签越界检查。
+- `tools/gen_ui_fonts.py --check`、`tools/gen_cn_font.py --check`、
+  `tools/gen_font_oracle.py --check` 均通过（此前 `gen_ui_fonts --check` 的字形漂移已消除）。
+- 构建只有既有告警：vendor `speexdsp/fftwrap.c` 的 `-Wmaybe-uninitialized`、
+  `recovery` 分区（安装器专用，非本 app）容量检查提示、`companion_pack.py` 的 Pillow
+  DeprecationWarning；本次改动文件无新增告警。
+
+2bpp 视觉：离屏渲染的菜单/小智设置/对话/背单词/名片/厂测结果等 59 帧与 4bpp 帧对照
+（`E:\Espressif\tmp\slim-frames`，仅本机证据，不入库），抗锯齿略变粗但正文、IPA、
+标题均清晰可读；字形宽度与行高未变，故布局断言全部保持。
+
+本次未做：真机渲染/内存/音频与 OTA 实测；`x509_crt_bundle`（68,987 B）按实际云端根证书
+裁剪（需确认小智 MQTT/HTTPS 与 OTA 证书链后再做）；LVGL 未用控件裁剪。已知既有问题（非本次
+引入）：Windows CRLF 检出下 `gen_font_notices.py --check` 与 `tools/test_release.py` 的
+许可合并校验失败，`tools/check_repo.py` 报 workflow/issue 模板问题；字体许可内嵌说明仍写作
+“4bpp”（生成器在 LF 检出下重生成后即为 2bpp 表述）。
+
 ## 2026-09-17 翻页笔退出后循环断连修复（未烧录）
 
 日志中的普通广播 → `active=0 bonded=1` → `reason=534` 循环来自固件主动拒绝普通模式下的已配对设备；

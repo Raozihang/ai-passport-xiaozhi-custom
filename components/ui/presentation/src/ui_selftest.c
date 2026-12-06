@@ -198,7 +198,8 @@ void ui_selftest_result(bool pass) {
     lv_obj_set_style_bg_color(S.result, pass ? lv_color_hex(0x0E5A2A) : lv_color_hex(0x6A1414), 0);
     lv_obj_set_style_bg_opa(S.result, LV_OPA_COVER, 0);
 
-    lv_obj_t *big = mklabel(S.result, &lv_font_montserrat_34, pass ? GREEN : RED);
+    // 34 号 Montserrat 仅此处使用；28 号同样醒目，且可省一整份内置字体 Flash。
+    lv_obj_t *big = mklabel(S.result, &lv_font_montserrat_28, pass ? GREEN : RED);
     lv_label_set_text(big, pass ? "PASS" : "FAIL");
     lv_obj_align(big, LV_ALIGN_CENTER, 0, -30);
 

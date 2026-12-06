@@ -93,7 +93,9 @@ static void check_glyphs(lv_obj_t *object) {
                 assert(resolved == &ui_font_body || resolved == &ui_font_title ||
                        resolved == &ui_font_caption || resolved == &ui_font_answer || resolved == &ui_font_book ||
                        resolved == &lv_font_cn_16 || resolved->get_glyph_bitmap == passport_font_get_bitmap);
-                assert(((const lv_font_fmt_txt_dsc_t *)resolved->dsc)->bpp == 4);
+                // Source-derived UI faces are 2bpp; the rare fallbacks stay 4bpp.
+                const lv_font_fmt_txt_dsc_t *dsc = resolved->dsc;
+                assert(dsc->bpp == 2 || dsc->bpp == 4);
             }
         }
     }

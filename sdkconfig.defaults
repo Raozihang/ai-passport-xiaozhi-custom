@@ -28,7 +28,8 @@ CONFIG_LV_FONT_MONTSERRAT_12=y
 CONFIG_LV_FONT_MONTSERRAT_14=y
 CONFIG_LV_FONT_MONTSERRAT_24=y
 CONFIG_LV_FONT_MONTSERRAT_28=y
-CONFIG_LV_FONT_MONTSERRAT_34=y
+# 不启用 34 号:它只被厂测结果页用过,已改用同样醒目的 28 号,省一份内置字体。
+# 旧宠物页 ui_pet.c 未参与构建;若重新启用,请把其中的 34 号一并改为 28 号。
 
 # --- 控制台:USB-Serial-JTAG(GPIO18/19,C3 原生 USB)---
 # 引脚唯一事实源是 board_config.h 的 BOARD_CONFIG_DEFAULT():

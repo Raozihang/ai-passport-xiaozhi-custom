@@ -93,7 +93,8 @@ static void verify_glyphs(lv_obj_t *object) {
             if (cp >= 0x2E80 && cp <= 0x9FFF) {
                 assert(glyph.resolved_font == &ui_font_caption || glyph.resolved_font == &ui_font_body ||
                        glyph.resolved_font == &ui_font_title);
-                assert(((const lv_font_fmt_txt_dsc_t *)glyph.resolved_font->dsc)->bpp == 4);
+                // The source-derived UI faces are 2bpp; rare fallbacks stay 4bpp.
+                assert(((const lv_font_fmt_txt_dsc_t *)glyph.resolved_font->dsc)->bpp == 2);
             }
         }
     }

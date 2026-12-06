@@ -11,6 +11,12 @@ The generated font families are **Passport UI**, **Passport Body Fallback**,
 are source attribution, not the primary names of the derivatives or a claim of
 endorsement. Existing C symbol names remain internal compatibility identifiers.
 
+The five source-derived Passport UI faces (14/16/20/24/32px) carry native 2bpp
+glyphs: the application partition is sized for the recovery/mini-program build,
+and 2bpp halves the glyph bytes while staying legible on the 240x320 panel. The
+runtime-only IPA face and both fallback faces remain native 4bpp (thin phonetic
+strokes and the rare-glyph paths benefit from the finer antialiasing).
+
 `FONT-LICENSES.txt` contains complete original notices for WenKai/Klee,
 Montserrat and Font Awesome 5, with source and version attribution. The original
 Montserrat and FontAwesome5 notices are copied from the actual LVGL dependency.
@@ -23,17 +29,19 @@ reader, then use normal-key previous/next/return controls.
 
 1. `python3 tools/gen_font_notices.py` creates the notice text, provenance JSON
    and Flash C string from the original notices.
-2. `python3 tools/gen_ui_fonts.py` creates native 4bpp 14/16/20/24/32px UI subsets
-   plus the runtime-only 16px `ui_font_ipa` face (the vocabulary page's real-IPA
-   fallback; its 25 code points are the shipped word list's phonetic repertoire).
+2. `python3 tools/gen_ui_fonts.py` creates native 2bpp 14/16/20/24/32px UI
+   subsets plus the runtime-only 4bpp 16px `ui_font_ipa` face (the vocabulary
+   page's real-IPA fallback; its 25 code points are the shipped word list's
+   phonetic repertoire). The subsets cover every codepoint of the current UI
+   string literals; `--check` fails when a source literal adds one.
 3. `python3 tools/gen_cn_font.py` creates compatible rare-character fallbacks,
    deduplicating the fast UI subsets. Both 16px and 20px cover all 6,763 GB2312
    Hanzi, retained name glyphs, punctuation and colloquial additions. Together
-   with fast UI subsets each size currently resolves 7,035 codepoints. The
+   with fast UI subsets each size currently resolves 7,037 codepoints. The
    legacy `lv_font_cn_24` slot is native 20px, matching
    the actual title/nickname size; its full repertoire shares a 22px line height.
 4. `python3 tools/gen_font_oracle.py` records independent uncompressed 4bpp
-   pixel checksums for all 14,070 size/codepoint combinations. This fixture is
+   pixel checksums for all 14,074 size/codepoint combinations. This fixture is
    used only by host tests and is never included in the application.
 5. Each command supports `--check`. Run all four checks before release.
 

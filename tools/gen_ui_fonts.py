@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Generate native 4bpp WenKai subsets from the actual C UI string literals."""
+"""Generate native 2bpp WenKai subsets from the actual C UI string literals.
+
+The five source-derived faces are 2bpp: half the native glyph bytes of 4bpp,
+which is the largest single contribution to the application image. The
+runtime-only IPA face stays 4bpp because its 25 thin phonetic glyphs are a tiny
+subset where the finer antialiasing still matters.
+"""
 from pathlib import Path
 import argparse
 import hashlib
@@ -12,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 FONT = ROOT / "assets/fonts/LXGWWenKai-Medium.ttf"
 OUT = ROOT / "components/ui/presentation/src"
 TOKEN = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"')
+UI_BPP = 2
+PHONETIC_BPP = 4
 
 # The vocabulary service sends real IPA in the /session "p" field. Those bytes
 # are runtime network data, so the UI string-literal scan can never discover
@@ -68,10 +76,12 @@ def main():
     output_dir.mkdir(parents=True, exist_ok=True)
     manifest = {"family": "Passport UI", "source_family": "LXGW WenKai Medium", "source_version": "1.522",
                 "license": "SIL OFL 1.1 (font data only)", "notices": "assets/fonts/FONT-LICENSES.txt",
-                "bpp": 4, "compression": "none" if args.uncompressed else "lossless-rle",
+                "bpp": UI_BPP, "phonetic_bpp": PHONETIC_BPP,
+                "compression": "none" if args.uncompressed else "lossless-rle",
                 "source_sha256": hashlib.sha256(FONT.read_bytes()).hexdigest(), "fonts": []}
     ui_fonts = subsets()
     for name, size, chars in ui_fonts + [phonetic_subset()]:
+        bpp = PHONETIC_BPP if name == "ui_font_ipa" else UI_BPP
         destination = output_dir / (name + ".c")
         if args.check:
             code = destination.read_text()
@@ -79,8 +89,8 @@ def main():
             missing = set(map(ord, chars)) - actual
             if missing:
                 raise SystemExit(f"{name}: missing {''.join(map(chr, sorted(missing)))}")
-            if not re.search(r'\.bpp\s*=\s*4', code):
-                raise SystemExit(f"{name}: expected genuine 4bpp glyphs")
+            if not re.search(rf'\.bpp\s*=\s*{bpp}\b', code):
+                raise SystemExit(f"{name}: expected genuine {bpp}bpp glyphs")
             if not args.uncompressed and not re.search(r'\.bitmap_format\s*=\s*[12]', code):
                 raise SystemExit(f"{name}: expected lossless compressed glyphs")
         else:
@@ -93,10 +103,17 @@ def main():
                     continue
                 if not char.isspace() and bytes(probe.getmask(char)) == unknown:
                     raise SystemExit(f"Source font lacks U+{ord(char):04X}")
-            subprocess.run(["npx", "--yes", "lv_font_conv@1.5.3", "--font", str(FONT),
-                "--size", str(size), "--bpp", "4", *(["--no-compress"] if args.uncompressed else []), "--no-kerning",
+            # Pass repository-relative paths so the converter's "Opts:" comment is
+            # identical on every platform; the data itself does not depend on them.
+            font_arg = FONT.relative_to(ROOT).as_posix()
+            if destination.resolve().is_relative_to(ROOT):
+                output_arg = destination.resolve().relative_to(ROOT).as_posix()
+            else:
+                output_arg = str(destination)
+            subprocess.run(["npx", "--yes", "lv_font_conv@1.5.3", "--font", font_arg,
+                "--size", str(size), "--bpp", str(bpp), *(["--no-compress"] if args.uncompressed else []), "--no-kerning",
                 "--format", "lvgl", "--lv-include", "lvgl.h", "--symbols", "".join(chars),
-                "--output", str(destination)], check=True)
+                "--output", output_arg], cwd=str(ROOT), check=True)
             code = destination.read_text().replace(str(ROOT) + "/", "")
             if not args.uncompressed:
                 code = code.replace('#include "lvgl.h"', '#include "lvgl.h"\n#if !LV_USE_FONT_COMPRESSED\n#error "AI PASSPORT fonts require lossless font decoding"\n#endif')
@@ -121,14 +138,14 @@ def main():
             destination.write_text(attribution + "\n".join(f"/* UI_CMAP U+{ord(c):04X} */" for c in chars) + "\n" + code)
         if name == "ui_font_ipa":
             manifest["phonetic_font"] = {
-                "name": name, "size": size, "glyphs": len(chars),
+                "name": name, "size": size, "glyphs": len(chars), "bpp": bpp,
                 "codepoints": [ord(c) for c in chars],
                 "note": "runtime IPA fallback for the vocabulary phonetic label; not a source-derived UI subset",
             }
         else:
-            manifest["fonts"].append({"name": name, "size": size, "glyphs": len(chars),
+            manifest["fonts"].append({"name": name, "size": size, "glyphs": len(chars), "bpp": bpp,
                                       "codepoints": [ord(c) for c in chars]})
-        print(f"{name}: {size}px, genuine 4bpp, {len(chars)} codepoints")
+        print(f"{name}: {size}px, genuine {bpp}bpp, {len(chars)} codepoints")
     if not args.check:
         manifest_path = output_dir / "ui-fonts.json" if args.output_dir else ROOT / "assets/fonts/ui-fonts.json"
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
