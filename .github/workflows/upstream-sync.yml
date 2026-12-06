@@ -1,7 +1,8 @@
 name: upstream-sync
 
 # 每天定时把上游（arraylee 的小智定制固件仓库）最新 release 分支合并进本仓库 main。
-# 合并干净 → 自动 push；有冲突 → 推 sync/conflict-<日期> 分支并开 issue 提醒。
+# 合并干净 → 自动 push 并派发 auto-release（→ 自动构建发版）
+# 有冲突 → 推 sync/conflict-<日期> 分支并开 issue 提醒，不自动发布。
 on:
   schedule:
     # 03:00 北京时间（19:00 UTC）
@@ -11,6 +12,7 @@ on:
 permissions:
   contents: write
   issues: write
+  actions: write
 
 concurrency:
   group: upstream-sync
@@ -63,6 +65,20 @@ jobs:
         shell: bash
         run: git push origin HEAD:main
 
+      - name: Dispatch auto-release
+        if: steps.merge.outputs.result == 'clean'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          curl -sS -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/auto-release.yml/dispatches" \
+            -d '{"ref":"main"}'
+          echo "dispatched auto-release"
+
       - name: Push conflict branch
         id: conflict
         if: steps.merge.outputs.result == 'conflict'
@@ -89,7 +105,7 @@ jobs:
               repo: context.repo.repo,
               title: `上游同步冲突 ${new Date().toISOString().slice(0,10)} (${upstream})`,
               body: [
-                `自动同步上游 \`arraylee/ai-passport-xiaozhi-custom@${upstream}\` 时发生 **合并冲突**，本次没有自动推送。`,
+                `自动同步上游 \`arraylee/ai-passport-xiaozhi-custom@${upstream}\` 时发生 **合并冲突**，本次没有自动发布。`,
                 '',
                 `- 冲突参考分支：\`${branch}\``,
                 `- Actions 运行记录：${runUrl}`,

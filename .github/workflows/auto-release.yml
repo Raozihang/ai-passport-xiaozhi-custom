@@ -1,0 +1,79 @@
+name: auto-release
+
+# 全自动发版：main 分支有任何新提交（上游每日同步或手动推送）时，
+#   1. 自动计算下一个版本号（base 来自 CMakeLists PROJECT_VER，custom.N 递增）
+#   2. 打 tag 并推送
+#   3. 派发 firmware-build（编译 + 发布 Release）
+# 服务器上 firmware-sync.timer 每 10 分钟拉取 Release 并发布到 vocab-api。
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Compute next version
+        id: ver
+        shell: bash
+        run: |
+          set -e
+          git fetch --tags --force --quiet
+          VER=$(grep -oP 'set\(PROJECT_VER "\K[^"]+' CMakeLists.txt)
+          echo "project_ver=$VER"
+          BASE="${VER%-custom.*}"
+          LATEST=$(git tag -l "v${BASE}-custom.*" | sort -V | tail -1 || true)
+          if [ -z "$LATEST" ]; then
+            NEXT=4
+          else
+            N="${LATEST##*custom.}"
+            NEXT=$((N + 1))
+          fi
+          TAG="v${BASE}-custom.${NEXT}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "next tag: $TAG"
+
+      - name: Create and push tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          TAG="${{ steps.ver.outputs.tag }}"
+          if git rev-parse "$TAG" >/dev/null 2>&1; then
+            echo "tag $TAG already exists, skip"
+            exit 0
+          fi
+          git config user.name "auto-release[bot]"
+          git config user.email "auto-release@users.noreply.github.com"
+          git tag "$TAG"
+          git push origin "$TAG"
+
+      - name: Dispatch firmware build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          set -e
+          curl -sS -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/firmware-build.yml/dispatches" \
+            -d "{\"ref\":\"${TAG}\"}"
+          echo "dispatched firmware-build for ${TAG}"
