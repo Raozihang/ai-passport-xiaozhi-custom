@@ -109,7 +109,7 @@ static int device_info_access(uint16_t conn_handle, uint16_t attr_handle,
     uint8_t battery;
     switch ((uintptr_t)arg) {
     case 1: value = s_pnp_id; length = sizeof s_pnp_id; break;
-    case 2: value = "FoloToy"; length = sizeof("FoloToy") - 1; break;
+    case 2: value = "AI Passport"; length = sizeof("AI Passport") - 1; break;
     case 3: value = "AI PASSPORT"; length = sizeof("AI PASSPORT") - 1; break;
     case 4: {
         int level = atomic_load(&s_battery_level);

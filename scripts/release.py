@@ -553,7 +553,7 @@ def write_release_artifacts(build_dir, archive_path, standalone_app_path,
         suffix, audio_format, rate = ("pcm", "PCM-S16LE", 24000) if name == "welcome" else ("adpcm", "IMA-ADPCM", 16000)
         if name == "welcome" and has_themes:
             suffix,audio_format="rice","Rice-PCM-S16LE"
-        prompt_file = "startup_magicbox.adpcm" if name == "startup" else f"{name}_zh.{suffix}"
+        prompt_file = "startup_chime.adpcm" if name == "startup" else f"{name}_zh.{suffix}"
         prompt_path = ROOT / "components/platform/xiaozhi" / prompt_file
         if not prompt_path.is_file():
             if has_themes:
@@ -564,7 +564,7 @@ def write_release_artifacts(build_dir, archive_path, standalone_app_path,
         if has_themes and offset < 0:
             raise RuntimeError(f"应用中缺少 {name} 录音")
         if name == "startup" and metadata.get("version", "").startswith("2.1.0-xiaozhi.") and int(metadata["version"].rsplit(".", 1)[1]) >= 11:
-            if offset < 0 or len(prompt) != 25251:
+            if offset < 0 or len(prompt) != 12960:
                 raise RuntimeError("开机音乐未正确嵌入应用，拒绝发布")
         if offset >= 0:
             payload[notice] = (ROOT / "assets/licenses" / notice).read_bytes()

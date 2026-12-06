@@ -72,7 +72,7 @@ int main(void) {
     const uint8_t expected[]={1,0xff,0xff,1,0,0x30,1}; // Internal preview ID, version 1.3.0 BCD.
     assert(value.len==7 && !memcmp(value.data,expected,7));
     value=read_char(find(0x180a,0x2a29));
-    assert(value.len==7 && !memcmp(value.data,"FoloToy",7));
+    assert(value.len==11 && !memcmp(value.data,"AI Passport",11));
     value=read_char(find(0x180a,0x2a24));
     assert(value.len==11 && !memcmp(value.data,"AI PASSPORT",11));
     assert(bas->flags & BLE_GATT_CHR_F_READ_ENC); // HOGP battery is encrypted.

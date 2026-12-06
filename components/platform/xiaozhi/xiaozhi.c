@@ -1536,10 +1536,10 @@ unsigned xiaozhi_play_startup_sound(void) {
   if (!xiaozhi_stopped()) return 0;
   // Unique C identifiers are required even for block-scope extern asm labels:
   // GCC otherwise retains an earlier declaration's assembler name.
-  extern const uint8_t startup_start[] asm("_binary_startup_magicbox_adpcm_start");
-  extern const uint8_t startup_end[] asm("_binary_startup_magicbox_adpcm_end");
+  extern const uint8_t startup_start[] asm("_binary_startup_chime_adpcm_start");
+  extern const uint8_t startup_end[] asm("_binary_startup_chime_adpcm_end");
   size_t bytes = (size_t)(startup_end - startup_start);
-  if (bytes != 25251) return 0; // 50,502 samples; never block boot on a wrong asset.
+  if (bytes != 12960) return 0; // 25,920 samples; never block boot on a wrong asset.
   atomic_bool idle = false;
   return (unsigned)xz_play_prompt(&config, &idle, &idle, startup_start, bytes);
 }

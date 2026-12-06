@@ -12,6 +12,17 @@
 #include <string.h>
 #include <time.h>
 
+// MinGW host builds expose gmtime_s but not the POSIX gmtime_r; newlib on the
+// device exposes gmtime_r. Keep one portable call site instead of platform
+// feature-test macros, which would also affect the ESP-IDF build.
+#ifdef _WIN32
+static struct tm *profile_gmtime_r(const time_t *src, struct tm *dst) {
+    return gmtime_s(dst, src) == 0 ? dst : NULL;
+}
+#else
+#define profile_gmtime_r gmtime_r
+#endif
+
 // 中文字体(tools/gen_cn_font.py 生成:24px 昵称字体含完整 GB2312 汉字,2bpp,数据在 flash)
 LV_FONT_DECLARE(lv_font_cn_16);
 LV_FONT_DECLARE(lv_font_cn_24);
@@ -233,7 +244,7 @@ static void refresh_time(void) {
         return;
     }
     struct tm tm;
-    gmtime_r(&now, &tm);
+    profile_gmtime_r(&now, &tm);
     if (P.time_lbl) lv_label_set_text_fmt(P.time_lbl, "%02d:%02d", tm.tm_hour, tm.tm_min);
     if (P.date_lbl) lv_label_set_text(P.date_lbl, WDAY[tm.tm_wday % 7]);
 }
@@ -281,7 +292,7 @@ void ui_profile_create(void) {
 
     // ---- 身份(右):昵称 + 可下发头衔 + 四行一句话简介 ----
     const int TEXT_X = 118, TEXT_W = SCREEN_W - 118 - 6;
-    P.name_lbl = make_label(scr, "FoloToy", &ui_font_title, COL_WHITE);
+    P.name_lbl = make_label(scr, "AI Passport", &ui_font_title, COL_WHITE);
     lv_obj_set_size(P.name_lbl, TEXT_W, 28);
     lv_label_set_long_mode(P.name_lbl, LV_LABEL_LONG_SCROLL_CIRCULAR);   // 过长循环滚动,不换行撑高
     lv_obj_set_pos(P.name_lbl, TEXT_X, mid_y0 + 4);

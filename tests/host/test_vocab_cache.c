@@ -252,7 +252,7 @@ int main(void) {
     check_queue();
     printf("vocab_cache PASS: meta/stamp/day identity, 100-word page encoding with "
            "UTF-8-safe caps, server-equal local pass rule (first 认识/familiar pass, "
-           "missed needs 3), seeded server state, local progress blob and 200-entry "
+           "missed needs 3), seeded server state, local progress blob and 100-entry "
            "FIFO retry queue (oldest-drop accounting, blob round-trip)\n");
     return 0;
 }

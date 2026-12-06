@@ -684,7 +684,7 @@ static audio_service_t s_au;         // 音频业务(on_cfg_message 的音量处
 #endif
 
 static bool has_user_configured_content(void) {
-    bool name = strcmp(s_profile.name, "FoloToy") != 0;
+    bool name = strcmp(s_profile.name, "AI Passport") != 0;
     bool intro = s_profile.subtitle[0] != '\0';
     bool avatar = false;
     bool photo = false;

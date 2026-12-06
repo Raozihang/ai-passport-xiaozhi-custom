@@ -200,7 +200,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     ui_profile_create();
-    ui_profile_set_name("FoloToy");
+    ui_profile_set_name("AI Passport");
     ui_profile_set_title("NETRUNNER");
     ui_profile_set_intro("");
     ui_profile_show_image(&avatar);
@@ -233,7 +233,13 @@ int main(int argc, char **argv) {
     strcpy(voice.detail,"你好，今天想聊些什么？");
     // Actual dedicated-boot screen hierarchy: hidden profile, suspended Plays
     // owner, then XiaoZhi. Even retain the decoded profile here as a worst case.
-    assert(ui_boot_open());lv_tick_inc(940);screenshot("startup-brand");
+    assert(ui_boot_open());
+    // Draw the first frame so the storyboard clock starts, then capture the
+    // approach, the clasp and the settled brand frame.
+    lv_refr_now(NULL);
+    lv_tick_inc(600);lv_timer_handler();screenshot("startup-arms");
+    lv_tick_inc(600);lv_timer_handler();screenshot("startup-grip");
+    lv_tick_inc(1400);lv_timer_handler();screenshot("startup-brand");
     ui_plays_open(NULL,NULL,NULL);ui_plays_suspend();
     xz_view_t boot_voice=voice;boot_voice.phase=XZ_BOOT;
     strcpy(boot_voice.detail,"正在准备连接");

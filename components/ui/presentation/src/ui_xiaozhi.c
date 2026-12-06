@@ -341,8 +341,8 @@ static void render(void) {
   } else if (X.page == CHAT && X.view.phase == XZ_RADIO) {
     text("网络电台", 16, 14, 180, &ui_font_title, XZ_UI_INK);
   } else if (X.page == CHAT) {
-    text("FoloToy", 16, 16, 72, &lv_font_montserrat_14, XZ_UI_ACCENT);
-    text("小智", 93, 12, 70, &ui_font_title, XZ_UI_INK);
+    text("AI Passport", 16, 16, 90, &lv_font_montserrat_14, XZ_UI_ACCENT);
+    text("小智", 112, 12, 70, &ui_font_title, XZ_UI_INK);
   } else if (X.page == MENU) {
     char title[48] = "小智设置";
     if (X.view.firmware_version)
@@ -518,7 +518,7 @@ static void render(void) {
   if (X.page == CHAT && (X.view.phase == XZ_BOOT || X.view.phase == XZ_WELCOME)) {
     show_portrait(49);
     if (X.view.phase == XZ_WELCOME) {
-      center(text("hi，我是FoloToy的小智", 14, 205, 212, &ui_font_title, XZ_UI_INK));
+      center(text("hi，我是小智", 14, 205, 212, &ui_font_title, XZ_UI_INK));
       center(text("短按右下键配置网络", 14, 234, 212, &ui_font_body, XZ_UI_MUTED));
       if (XZ_INSTALLER_ENTRY_ENABLED)
         center(text("长按右下键可用手机装玩法", 14, 252, 212, &ui_font_caption, XZ_UI_MUTED));

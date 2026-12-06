@@ -315,7 +315,7 @@ int main(void){
     assert(lv_obj_get_style_bg_opa(lv_screen_active(),0)==LV_OPA_COVER);
     lv_mem_monitor_t base_before,base_after;lv_mem_monitor(&base_before);
     for(unsigned i=0;i<100;i++) {
-        ui_profile_create();ui_profile_set_name("FoloToy");ui_profile_set_title("legacy");
+        ui_profile_create();ui_profile_set_name("AI Passport");ui_profile_set_title("legacy");
         ui_profile_set_intro("unused card metadata");ui_profile_set_ble_connected(i%2);
         ui_profile_set_battery(95,5);ui_profile_show_image(&face_frames[0]);
         ui_profile_set_on_action(NULL,NULL);assert(!ui_profile_open_licenses());step(1000);
@@ -555,7 +555,7 @@ int main(void){
     assert(ui_xiaozhi_key(UI_PLAY_OK,&avatar)==UI_XZ_RESTART_DEVICE);ui_xiaozhi_close();
     v.phase=XZ_READY;v.restart_required=false;v.avatar=0;v.revision++;
     ui_xiaozhi_open(&v,&face_art);step(0);assert_face(COMPANION_IDLE);
-    assert((has_text(lv_screen_active(),"FoloToy") && has_text(lv_screen_active(),"小智")));
+    assert((has_text(lv_screen_active(),"AI Passport") && has_text(lv_screen_active(),"小智")));
     step(3399);assert_face(COMPANION_IDLE);step(1);assert_face(COMPANION_BLINK);
     step(140);assert_face(COMPANION_IDLE);
     v.phase=XZ_LISTEN;strcpy(v.detail,"聆听中。。。");v.revision++;ui_xiaozhi_update(&v,&face_art);step(0);assert_face(COMPANION_LISTEN);
@@ -677,6 +677,6 @@ int main(void){
     }
     lv_mem_monitor(&last);assert(first.used_cnt==last.used_cnt&&first.free_size==last.free_size);
     printf("500 settings/failure/return cycles: no LVGL allocation leak; peak=%zu/%zu bytes\n",last.max_used,last.total_size);
-    printf("FoloToy face animation, all six expressions, blink and talk timing, cancellation PASS.\n");
+    printf("AI Passport face animation, all six expressions, blink and talk timing, cancellation PASS.\n");
     printf("XiaoZhi UI: all states in bounds, clear return, avatar switch, 100 no-leak cycles. peak=%zu/%zu\n",last.max_used,last.total_size);
 }

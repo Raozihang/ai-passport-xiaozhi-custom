@@ -6,7 +6,7 @@ list(FILTER VAD_SOURCES EXCLUDE REGEX "/(webrtc_vad|spl_init|complex_fft|real_ff
 idf_component_register(SRCS "xz_mcp.c" "xz_weather.c" "xz_stations.c" "xz_web.c" "xz_radio_player.c" "xz_theme.c" "xz_theme_font.c" "xz_theme_image.c" "xz_theme_store.c" "xz_theme_transfer.c" "xz_quiet.c" "xz_prompt.c" "xz_protocol.c" "xz_portal.c" "xz_wifi_profiles.c" "xz_network.c" "xz_cloud_cache.c" "xiaozhi.c" "xz_codec_memory.c" "xz_echo.c" "xz_bargein.c" "xz_downsample.c" "xz_capture.c" "xz_dsp_check.c" ${ECHO_SOURCES} ${VAD_SOURCES}
     "xz_playback_level.c" "xz_stock.c" "xz_update.c" "xz_update_dns.c" "xz_update_probe.c" "xz_recovery.c" "xz_vocab.c"
     "../../../shared/update/ota_format.c" "../../../shared/update/ota_http.c" "../../../shared/update/ota_request.c"
-    INCLUDE_DIRS "include" PRIV_INCLUDE_DIRS "." "../../../shared/update" "../../ui/presentation/vendor/puff" "${SPX}/include" "${SPX}/libspeexdsp" "${VAD}" EMBED_FILES "farewell_zh.adpcm" "welcome_zh.rice" "startup_magicbox.adpcm"
+    INCLUDE_DIRS "include" PRIV_INCLUDE_DIRS "." "../../../shared/update" "../../ui/presentation/vendor/puff" "${SPX}/include" "${SPX}/libspeexdsp" "${VAD}" EMBED_FILES "farewell_zh.adpcm" "welcome_zh.rice" "startup_chime.adpcm"
     REQUIRES ports
     PRIV_REQUIRES services esp_wifi esp_netif esp_event esp_http_client esp_http_server
         app_update bootloader_support spi_flash mqtt mbedtls esp_partition esp_system nvs_flash esp_timer esp_app_format esp_hw_support json esp_audio_codec)

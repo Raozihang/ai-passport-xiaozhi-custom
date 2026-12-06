@@ -16,7 +16,7 @@ class ButtonGuideContractTest(unittest.TestCase):
             "show_boot_guide = !PASSPORT_XIAOZHI_EDITION && !factory_mode && !woke_from_deep_sleep && !has_user_configured_content();",
             APP,
         )
-        self.assertIn('strcmp(s_profile.name, "FoloToy") != 0', APP)
+        self.assertIn('strcmp(s_profile.name, "AI Passport") != 0', APP)
         self.assertIn("s_profile.subtitle[0] != '\\0'", APP)
         self.assertIn('strcmp(s_profile.avatar_name, "default") == 0', APP)
         self.assertIn("avatar_store_first_name(initial_avatar)", APP)

@@ -128,26 +128,50 @@ static uint8_t s_day_offset;             // 0 = today, 1 = tomorrow's plan
 static bool s_offline_session;           // further pages come from the NVS cache
 static bool s_flush_needed;              // upload queued offline answers when idle
 static bool s_cache_stale;               // cached day is not today
-static uint16_t s_page_ids[VOCAB_CACHE_CHUNK_WORDS]; // ids of the served page
-static unsigned s_page_id_count;
-static uint8_t s_chunk[VOCAB_CACHE_CHUNK_BYTES];     // one encoded page blob
-static uint8_t s_states[VOCAB_CACHE_MAX_WORDS];      // offline learning progress
-static bool s_states_loaded;
-static vocab_grade_entry_t s_queue[VOCAB_GRADE_QUEUE_MAX];
-static unsigned s_queue_count;
-static uint32_t s_queue_dropped;
-static bool s_queue_loaded;
-static vocab_snapshot_t s_snapshot;      // streaming /session/snapshot reader
-// Snapshot sink: the HTTP parser streams one filtered item object at a time
-// into the page blob; at most 25 items are held before the blob goes to NVS.
-static struct {
-    nvs_handle_t nvs;
-    size_t chunk_len;
-    unsigned chunk_index, chunk_items, total;
-    uint8_t phonetic_cap, gloss_cap;
-    vocab_cache_meta_t meta;
-    bool failed, replaced;
-} s_sink;
+// Everything below is only needed while the vocabulary page's worker exists:
+// the cache/queue scratch blobs, the offline progress bytes and the streaming
+// snapshot reader. They live in one heap block that is allocated when the
+// worker starts (page opens) and released when it retires (page closes), so a
+// card that never opens the page keeps these ~5 KiB for the XiaoZhi voice side.
+// That is exactly the heap a failing MQTT/TLS handshake needs; the same code as
+// .bss used to take it away for the whole boot.
+typedef struct {
+    uint8_t chunk[VOCAB_CACHE_CHUNK_BYTES];      // one encoded page blob
+    uint8_t states[VOCAB_CACHE_MAX_WORDS];       // offline learning progress
+    vocab_grade_entry_t queue[VOCAB_GRADE_QUEUE_MAX];
+    uint16_t page_ids[VOCAB_CACHE_CHUNK_WORDS];  // ids of the served page
+    vocab_snapshot_t snapshot;                   // streaming /session/snapshot reader
+    // Snapshot sink: the HTTP parser streams one filtered item object at a time
+    // into the page blob; at most 25 items are held before the blob goes to NVS.
+    struct {
+        nvs_handle_t nvs;
+        size_t chunk_len;
+        unsigned chunk_index, chunk_items, total;
+        uint8_t phonetic_cap, gloss_cap;
+        vocab_cache_meta_t meta;
+        bool failed, replaced;
+    } sink;
+    unsigned page_id_count;
+    unsigned queue_count;
+    uint32_t queue_dropped;
+    bool states_loaded;
+    bool queue_loaded;
+} vocab_workspace_t;
+static vocab_workspace_t *s_ws;          // non-NULL only while the page worker lives
+
+static bool workspace_acquire(void) {
+    if (s_ws) return true;
+    s_ws = calloc(1, sizeof *s_ws);
+    if (!s_ws) {
+        ESP_LOGE(TAG, "页面缓冲分配失败 %u 字节 heap=%u largest=%u",
+                 (unsigned)sizeof(vocab_workspace_t), (unsigned)esp_get_free_heap_size(),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+        return false;
+    }
+    return true;
+}
+
+static void workspace_release(vocab_workspace_t *workspace) { free(workspace); }
 #define VOCAB_WIFI_WAIT_MS 200
 #define VOCAB_WIFI_WAIT_TRIES 25        // 5 s total
 #define VOCAB_RETRY_DELAY_MS 1500
@@ -284,9 +308,9 @@ static bool cache_meta_load(vocab_cache_meta_t *meta) {
     if (nvs_open(VOCAB_CACHE_NS, NVS_READONLY, &nvs) != ESP_OK) return false;
     size_t len = 0;
     bool ok = nvs_get_blob(nvs, VOCAB_CACHE_KEY_META, NULL, &len) == ESP_OK &&
-              len <= sizeof s_chunk &&
-              nvs_get_blob(nvs, VOCAB_CACHE_KEY_META, s_chunk, &len) == ESP_OK &&
-              vocab_cache_decode_meta(s_chunk, len, meta);
+              len <= sizeof s_ws->chunk &&
+              nvs_get_blob(nvs, VOCAB_CACHE_KEY_META, s_ws->chunk, &len) == ESP_OK &&
+              vocab_cache_decode_meta(s_ws->chunk, len, meta);
     nvs_close(nvs);
     return ok;
 }
@@ -335,49 +359,49 @@ static bool cache_day_stale(const char *date) {
 }
 
 static uint16_t cache_offline_done(const vocab_cache_meta_t *meta) {
-    unsigned done = meta->done + vocab_cache_passed_count(s_states, meta->count);
+    unsigned done = meta->done + vocab_cache_passed_count(s_ws->states, meta->count);
     return (uint16_t)(done > meta->count ? meta->count : done);
 }
 
 static bool cache_states_load(const vocab_cache_meta_t *meta) {
-    s_states_loaded = true;
-    memset(s_states, 0, sizeof s_states);
+    s_ws->states_loaded = true;
+    memset(s_ws->states, 0, sizeof s_ws->states);
     nvs_handle_t nvs;
     if (nvs_open(VOCAB_CACHE_NS, NVS_READONLY, &nvs) != ESP_OK) return false;
     size_t len = 0;
     bool ok = nvs_get_blob(nvs, VOCAB_CACHE_KEY_STATE, NULL, &len) == ESP_OK &&
-              len <= sizeof s_chunk &&
-              nvs_get_blob(nvs, VOCAB_CACHE_KEY_STATE, s_chunk, &len) == ESP_OK &&
-              vocab_cache_decode_states(s_chunk, len, meta, s_states, meta->count);
-    if (!ok) memset(s_states, 0, sizeof s_states);
+              len <= sizeof s_ws->chunk &&
+              nvs_get_blob(nvs, VOCAB_CACHE_KEY_STATE, s_ws->chunk, &len) == ESP_OK &&
+              vocab_cache_decode_states(s_ws->chunk, len, meta, s_ws->states, meta->count);
+    if (!ok) memset(s_ws->states, 0, sizeof s_ws->states);
     nvs_close(nvs);
     return ok;
 }
 
 static void queue_load(void) {
-    if (s_queue_loaded) return;
-    s_queue_loaded = true;
-    s_queue_count = 0;
-    s_queue_dropped = 0;
+    if (s_ws->queue_loaded) return;
+    s_ws->queue_loaded = true;
+    s_ws->queue_count = 0;
+    s_ws->queue_dropped = 0;
     nvs_handle_t nvs;
     if (nvs_open(VOCAB_CACHE_NS, NVS_READONLY, &nvs) != ESP_OK) return;
     size_t len = 0;
     int decoded = -1;
     if (nvs_get_blob(nvs, VOCAB_CACHE_KEY_QUEUE, NULL, &len) == ESP_OK &&
-        len <= sizeof s_chunk &&
-        nvs_get_blob(nvs, VOCAB_CACHE_KEY_QUEUE, s_chunk, &len) == ESP_OK)
-        decoded = vocab_grade_queue_decode(s_chunk, len, s_queue, VOCAB_GRADE_QUEUE_MAX,
-                                           &s_queue_dropped);
+        len <= sizeof s_ws->chunk &&
+        nvs_get_blob(nvs, VOCAB_CACHE_KEY_QUEUE, s_ws->chunk, &len) == ESP_OK)
+        decoded = vocab_grade_queue_decode(s_ws->chunk, len, s_ws->queue, VOCAB_GRADE_QUEUE_MAX,
+                                           &s_ws->queue_dropped);
     nvs_close(nvs);
-    s_queue_count = decoded < 0 ? 0 : (unsigned)decoded;
+    s_ws->queue_count = decoded < 0 ? 0 : (unsigned)decoded;
 }
 
 static bool queue_save(void) {
     nvs_handle_t nvs;
     if (nvs_open(VOCAB_CACHE_NS, NVS_READWRITE, &nvs) != ESP_OK) return false;
-    size_t len = vocab_grade_queue_encode(s_queue, s_queue_count, s_queue_dropped, s_chunk,
-                                          sizeof s_chunk);
-    bool ok = len && nvs_set_blob(nvs, VOCAB_CACHE_KEY_QUEUE, s_chunk, len) == ESP_OK &&
+    size_t len = vocab_grade_queue_encode(s_ws->queue, s_ws->queue_count, s_ws->queue_dropped, s_ws->chunk,
+                                          sizeof s_ws->chunk);
+    bool ok = len && nvs_set_blob(nvs, VOCAB_CACHE_KEY_QUEUE, s_ws->chunk, len) == ESP_OK &&
               nvs_commit(nvs) == ESP_OK;
     nvs_close(nvs);
     return ok;
@@ -388,11 +412,11 @@ static bool queue_save(void) {
 static void cache_progress_save(const vocab_cache_meta_t *meta) {
     nvs_handle_t nvs;
     if (nvs_open(VOCAB_CACHE_NS, NVS_READWRITE, &nvs) != ESP_OK) return;
-    size_t len = vocab_cache_encode_states(meta, s_states, meta->count, s_chunk, sizeof s_chunk);
-    bool ok = len && nvs_set_blob(nvs, VOCAB_CACHE_KEY_STATE, s_chunk, len) == ESP_OK;
-    len = vocab_grade_queue_encode(s_queue, s_queue_count, s_queue_dropped, s_chunk,
-                                   sizeof s_chunk);
-    ok = ok && len && nvs_set_blob(nvs, VOCAB_CACHE_KEY_QUEUE, s_chunk, len) == ESP_OK;
+    size_t len = vocab_cache_encode_states(meta, s_ws->states, meta->count, s_ws->chunk, sizeof s_ws->chunk);
+    bool ok = len && nvs_set_blob(nvs, VOCAB_CACHE_KEY_STATE, s_ws->chunk, len) == ESP_OK;
+    len = vocab_grade_queue_encode(s_ws->queue, s_ws->queue_count, s_ws->queue_dropped, s_ws->chunk,
+                                   sizeof s_ws->chunk);
+    ok = ok && len && nvs_set_blob(nvs, VOCAB_CACHE_KEY_QUEUE, s_ws->chunk, len) == ESP_OK;
     if (ok && nvs_commit(nvs) != ESP_OK) ok = false;
     nvs_close(nvs);
     if (!ok) ESP_LOGW(TAG, "进度写入失败");
@@ -402,10 +426,10 @@ static void cache_seed_page(uint16_t offset, vocab_item_t *items, unsigned page)
     for (unsigned k = 0; k < page; ++k) {
         uint16_t at = (uint16_t)(offset + k);
         if (at >= VOCAB_CACHE_MAX_WORDS) break;
-        if (!(s_states[at] & VOCAB_CACHE_STATE_SEEDED))
-            vocab_cache_seed_state(&s_states[at], &items[k]);
-        items[k].pass_count = s_states[at] & VOCAB_CACHE_STATE_REPS;
-        if (s_states[at] & VOCAB_CACHE_STATE_PASSED) items[k].passed = true;
+        if (!(s_ws->states[at] & VOCAB_CACHE_STATE_SEEDED))
+            vocab_cache_seed_state(&s_ws->states[at], &items[k]);
+        items[k].pass_count = s_ws->states[at] & VOCAB_CACHE_STATE_REPS;
+        if (s_ws->states[at] & VOCAB_CACHE_STATE_PASSED) items[k].passed = true;
     }
 }
 
@@ -428,25 +452,25 @@ static bool cache_serve(uint16_t offset, uint8_t source) {
             return false;
         }
         size_t len = 0;
-        bool ok = nvs_get_blob(nvs, key, NULL, &len) == ESP_OK && len <= sizeof s_chunk &&
-                  nvs_get_blob(nvs, key, s_chunk, &len) == ESP_OK;
+        bool ok = nvs_get_blob(nvs, key, NULL, &len) == ESP_OK && len <= sizeof s_ws->chunk &&
+                  nvs_get_blob(nvs, key, s_ws->chunk, &len) == ESP_OK;
         nvs_close(nvs);
-        if (!ok || vocab_cache_chunk_decode(s_chunk, len, items, page) != (int)page) {
+        if (!ok || vocab_cache_chunk_decode(s_ws->chunk, len, items, page) != (int)page) {
             free(items);
             return false;
         }
     }
     bool cached = source == XZ_VOCAB_SOURCE_CACHE;
     if (cached) {
-        if (!s_states_loaded) (void)cache_states_load(&meta);
+        if (!s_ws->states_loaded) (void)cache_states_load(&meta);
         cache_seed_page(offset, items, page);
     }
     s_source = source;
     s_day_offset = 0;
     s_offline_session = cached;
     s_cache_stale = cache_day_stale(meta.date);
-    s_page_id_count = page;
-    for (unsigned k = 0; k < page; ++k) s_page_ids[k] = items[k].i;
+    s_ws->page_id_count = page;
+    for (unsigned k = 0; k < page; ++k) s_ws->page_ids[k] = items[k].i;
     uint16_t total = meta.total > meta.count ? meta.total : meta.count;
     if (cached) total = meta.count;
     uint16_t next = (uint16_t)(offset + page);
@@ -465,11 +489,11 @@ static void offline_grade(uint16_t item, uint8_t q, bool familiar) {
         post_graded(item, false, 0, false, false, 0, 0);
         return;
     }
-    if (!s_states_loaded) (void)cache_states_load(&meta);
+    if (!s_ws->states_loaded) (void)cache_states_load(&meta);
     queue_load();
     int slot = -1;
-    for (unsigned k = 0; k < s_page_id_count; ++k)
-        if (s_page_ids[k] == item) {
+    for (unsigned k = 0; k < s_ws->page_id_count; ++k)
+        if (s_ws->page_ids[k] == item) {
             slot = (int)k;
             break;
         }
@@ -480,7 +504,7 @@ static void offline_grade(uint16_t item, uint8_t q, bool familiar) {
     }
     bool recognised = q != 0;
     vocab_cache_grade_result_t result =
-        vocab_cache_grade(&s_states[at], recognised, familiar);
+        vocab_cache_grade(&s_ws->states[at], recognised, familiar);
     if (!s_cache_stale) {                     // a stale cached day is view-only
         vocab_grade_entry_t entry = {
             .item = item,
@@ -488,12 +512,12 @@ static void offline_grade(uint16_t item, uint8_t q, bool familiar) {
             .answer = (uint8_t)(familiar ? VOCAB_GRADE_ANSWER_FAMILIAR
                                         : recognised ? VOCAB_GRADE_ANSWER_GOOD
                                                      : VOCAB_GRADE_ANSWER_AGAIN)};
-        s_queue_count = vocab_grade_queue_append(s_queue, s_queue_count, &s_queue_dropped, &entry);
+        s_ws->queue_count = vocab_grade_queue_append(s_ws->queue, s_ws->queue_count, &s_ws->queue_dropped, &entry);
         s_flush_needed = true;
         cache_progress_save(&meta);
     }
     ESP_LOGI(TAG, "离线作答 i=%u q=%u fam=%d pass=%u passed=%d 队列=%u", item, (unsigned)q,
-             familiar, (unsigned)result.pass_count, result.passed, s_queue_count);
+             familiar, (unsigned)result.pass_count, result.passed, s_ws->queue_count);
     post_graded(item, true, result.pass_count, result.passed, result.need_repeat,
                 cache_offline_done(&meta), meta.count);
 }
@@ -746,28 +770,28 @@ static nvs_handle_t cache_open_write(void) {
 // be mistaken for a complete cache) and keep the handle for the page blobs. The
 // answer retry queue is deliberately preserved.
 static bool snapshot_begin_replace(void) {
-    if (!s_sink.replaced) {
-        (void)nvs_erase_key(s_sink.nvs, VOCAB_CACHE_KEY_META);
-        (void)nvs_erase_key(s_sink.nvs, VOCAB_CACHE_KEY_STATE);
+    if (!s_ws->sink.replaced) {
+        (void)nvs_erase_key(s_ws->sink.nvs, VOCAB_CACHE_KEY_META);
+        (void)nvs_erase_key(s_ws->sink.nvs, VOCAB_CACHE_KEY_STATE);
         for (unsigned i = 0; i < VOCAB_CACHE_MAX_CHUNKS; ++i) {
             char key[3] = {'c', (char)('0' + i), '\0'};
-            (void)nvs_erase_key(s_sink.nvs, key);
+            (void)nvs_erase_key(s_ws->sink.nvs, key);
         }
-        if (nvs_commit(s_sink.nvs) != ESP_OK) return false;
-        s_sink.replaced = true;
-        s_states_loaded = false;
-        memset(s_states, 0, sizeof s_states);
+        if (nvs_commit(s_ws->sink.nvs) != ESP_OK) return false;
+        s_ws->sink.replaced = true;
+        s_ws->states_loaded = false;
+        memset(s_ws->states, 0, sizeof s_ws->states);
     }
     return true;
 }
 
 static bool cache_flush_chunk(void) {
-    if (!s_sink.nvs || !s_sink.chunk_len) return true;
-    char key[3] = {'c', (char)('0' + s_sink.chunk_index), '\0'};
-    if (nvs_set_blob(s_sink.nvs, key, s_chunk, s_sink.chunk_len) != ESP_OK) return false;
-    ++s_sink.chunk_index;
-    s_sink.chunk_items = 0;
-    s_sink.chunk_len = 0;
+    if (!s_ws->sink.nvs || !s_ws->sink.chunk_len) return true;
+    char key[3] = {'c', (char)('0' + s_ws->sink.chunk_index), '\0'};
+    if (nvs_set_blob(s_ws->sink.nvs, key, s_ws->chunk, s_ws->sink.chunk_len) != ESP_OK) return false;
+    ++s_ws->sink.chunk_index;
+    s_ws->sink.chunk_items = 0;
+    s_ws->sink.chunk_len = 0;
     return true;
 }
 
@@ -778,12 +802,12 @@ static bool snapshot_item(void *user, const char *json) {
     (void)user;
     cJSON *root = cJSON_Parse(json);
     if (!root) {
-        s_sink.failed = true;
+        s_ws->sink.failed = true;
         return false;
     }
     int id = json_int(root, "i", -1);
     const char *word = id >= 0 ? json_string(root, "w") : NULL;
-    bool usable = word && word[0] && s_sink.total < VOCAB_CACHE_MAX_WORDS;
+    bool usable = word && word[0] && s_ws->sink.total < VOCAB_CACHE_MAX_WORDS;
     if (usable) {
         vocab_item_t item;
         memset(&item, 0, sizeof item);
@@ -797,33 +821,33 @@ static bool snapshot_item(void *user, const char *json) {
         usable = item.w[0] != '\0';
         if (usable && !snapshot_begin_replace()) {
             cJSON_Delete(root);
-            s_sink.failed = true;
+            s_ws->sink.failed = true;
             return false;
         }
-        if (usable && !vocab_cache_chunk_append(s_chunk, &s_sink.chunk_len, sizeof s_chunk,
-                                                &s_sink.meta, &item)) {
+        if (usable && !vocab_cache_chunk_append(s_ws->chunk, &s_ws->sink.chunk_len, sizeof s_ws->chunk,
+                                                &s_ws->sink.meta, &item)) {
             cJSON_Delete(root);
-            s_sink.failed = true;
+            s_ws->sink.failed = true;
             return false;
         }
-        if (usable) ++s_sink.total;
+        if (usable) ++s_ws->sink.total;
     }
     cJSON_Delete(root);
     if (!usable) return true;                 // contract: skip an unusable item
-    if (++s_sink.chunk_items >= VOCAB_CACHE_CHUNK_WORDS && !cache_flush_chunk()) {
-        s_sink.failed = true;
+    if (++s_ws->sink.chunk_items >= VOCAB_CACHE_CHUNK_WORDS && !cache_flush_chunk()) {
+        s_ws->sink.failed = true;
         return false;
     }
     return true;
 }
 
 static void snapshot_reset_attempt(void) {
-    vocab_snapshot_init(&s_snapshot);
-    s_sink.chunk_index = 0;
-    s_sink.chunk_items = 0;
-    s_sink.chunk_len = 0;
-    s_sink.total = 0;
-    s_sink.failed = false;
+    vocab_snapshot_init(&s_ws->snapshot);
+    s_ws->sink.chunk_index = 0;
+    s_ws->sink.chunk_items = 0;
+    s_ws->sink.chunk_len = 0;
+    s_ws->sink.total = 0;
+    s_ws->sink.failed = false;
 }
 
 // Fetch GET /session/snapshot and replace the offline cache. Caps are picked
@@ -855,13 +879,13 @@ static int fetch_snapshot(void) {
             }
         }
     }
-    memset(&s_sink, 0, sizeof s_sink);
-    s_sink.phonetic_cap = caps[level].phonetic;
-    s_sink.gloss_cap = caps[level].gloss;
-    s_sink.meta.phonetic_cap = s_sink.phonetic_cap;
-    s_sink.meta.gloss_cap = s_sink.gloss_cap;
-    s_sink.nvs = cache_open_write();
-    if (!s_sink.nvs) {
+    memset(&s_ws->sink, 0, sizeof s_ws->sink);
+    s_ws->sink.phonetic_cap = caps[level].phonetic;
+    s_ws->sink.gloss_cap = caps[level].gloss;
+    s_ws->sink.meta.phonetic_cap = s_ws->sink.phonetic_cap;
+    s_ws->sink.meta.gloss_cap = s_ws->sink.gloss_cap;
+    s_ws->sink.nvs = cache_open_write();
+    if (!s_ws->sink.nvs) {
         ESP_LOGW(TAG, "缓存 NVS 失败");
         return VOCAB_SNAPSHOT_LOCAL;
     }
@@ -869,29 +893,29 @@ static int fetch_snapshot(void) {
     char path[192];
     int written = snprintf(path, sizeof path, "/session/snapshot?token=%s&v=0&fw=%s", s_token,
                            esp_app_get_description()->version);
-    http_rx_t rx = {.snapshot = &s_snapshot};
+    http_rx_t rx = {.snapshot = &s_ws->snapshot};
     // With a cached day in hand a transport failure falls back to offline study,
     // so do not spend the full four-attempt (two HTTP + two HTTPS) plan on it.
     unsigned attempts = cache_available() ? 2 : VOCAB_ATTEMPT_COUNT;
     int status = written < (int)sizeof path ? vocab_request(path, NULL, &rx, attempts) : -1;
-    bool complete = vocab_snapshot_complete(&s_snapshot);
-    vocab_cache_meta_t meta = s_sink.meta;
-    bool ok = status == 200 && complete && !s_sink.failed && s_sink.total > 0;
+    bool complete = vocab_snapshot_complete(&s_ws->snapshot);
+    vocab_cache_meta_t meta = s_ws->sink.meta;
+    bool ok = status == 200 && complete && !s_ws->sink.failed && s_ws->sink.total > 0;
     if (ok) {
-        cJSON *root = cJSON_Parse(vocab_snapshot_envelope(&s_snapshot));
+        cJSON *root = cJSON_Parse(vocab_snapshot_envelope(&s_ws->snapshot));
         if (!root) {
             ok = false;
         } else {
             ok = json_flag(root, "ok", true);
             if (ok) {
-                int total = json_int(root, "total", (int)s_sink.total);
+                int total = json_int(root, "total", (int)s_ws->sink.total);
                 int done = json_int(root, "done", 0);
-                meta.truncated = json_flag(root, "truncated", false) || total > (int)s_sink.total;
+                meta.truncated = json_flag(root, "truncated", false) || total > (int)s_ws->sink.total;
                 vocab_ascii_copy(meta.date, sizeof meta.date, json_string(root, "date"));
                 vocab_ascii_copy(meta.version, sizeof meta.version, json_string(root, "version"));
                 meta.done = (uint16_t)(done < 0 ? 0 : done > 0xFFFF ? 0xFFFF : done);
-                meta.total = (uint16_t)(total < (int)s_sink.total
-                                            ? s_sink.total
+                meta.total = (uint16_t)(total < (int)s_ws->sink.total
+                                            ? s_ws->sink.total
                                             : total > 0xFFFF ? 0xFFFF : total);
             }
             cJSON_Delete(root);
@@ -902,22 +926,22 @@ static int fetch_snapshot(void) {
         ok = false;
     }
     if (ok) {
-        meta.count = (uint16_t)s_sink.total;
-        meta.chunks = (uint8_t)s_sink.chunk_index;
-        size_t len = vocab_cache_encode_meta(&meta, s_chunk, sizeof s_chunk);
-        ok = len && nvs_set_blob(s_sink.nvs, VOCAB_CACHE_KEY_META, s_chunk, len) == ESP_OK &&
-             nvs_commit(s_sink.nvs) == ESP_OK;
+        meta.count = (uint16_t)s_ws->sink.total;
+        meta.chunks = (uint8_t)s_ws->sink.chunk_index;
+        size_t len = vocab_cache_encode_meta(&meta, s_ws->chunk, sizeof s_ws->chunk);
+        ok = len && nvs_set_blob(s_ws->sink.nvs, VOCAB_CACHE_KEY_META, s_ws->chunk, len) == ESP_OK &&
+             nvs_commit(s_ws->sink.nvs) == ESP_OK;
         if (!ok) ESP_LOGW(TAG, "缓存元数据失败");
     }
-    if (s_sink.nvs) nvs_close(s_sink.nvs);
-    s_sink.nvs = 0;
+    if (s_ws->sink.nvs) nvs_close(s_ws->sink.nvs);
+    s_ws->sink.nvs = 0;
     if (!ok) {
         // A failed refresh only destroys the stored day when the stream had
         // already started replacing it; a plain transport failure leaves the
         // previous offline cache usable.
-        if (s_sink.replaced) cache_erase();
-        ESP_LOGW(TAG, "snapshot 失败 %d c=%d n=%u r=%d", status, complete, s_sink.total,
-                 s_sink.replaced);
+        if (s_ws->sink.replaced) cache_erase();
+        ESP_LOGW(TAG, "snapshot 失败 %d c=%d n=%u r=%d", status, complete, s_ws->sink.total,
+                 s_ws->sink.replaced);
         // A negative status is a transport failure; anything else means the
         // network is fine and the old paged /session request can take over.
         return status > 0 ? status : (status == 200 ? VOCAB_SNAPSHOT_LOCAL : status);
@@ -935,20 +959,20 @@ static int fetch_snapshot(void) {
 // forever; transport/5xx failures keep the queue for the next attempt.
 static bool flush_queue_once(void) {
     queue_load();
-    if (!s_queue_count || !xz_wifi_online()) return false;
-    unsigned n = s_queue_count < VOCAB_BATCH_ITEMS ? s_queue_count : VOCAB_BATCH_ITEMS;
-    uint8_t day = s_queue[0].day_offset;
+    if (!s_ws->queue_count || !xz_wifi_online()) return false;
+    unsigned n = s_ws->queue_count < VOCAB_BATCH_ITEMS ? s_ws->queue_count : VOCAB_BATCH_ITEMS;
+    uint8_t day = s_ws->queue[0].day_offset;
     unsigned take = 0;
-    while (take < n && s_queue[take].day_offset == day) ++take;
+    while (take < n && s_ws->queue[take].day_offset == day) ++take;
     char request[768];
     int written = snprintf(request, sizeof request, "{\"token\":\"%s\",\"items\":[", s_token);
     if (written < 0 || written >= (int)sizeof request) return false;
     size_t len = (size_t)written;
     for (unsigned i = 0; i < take; ++i) {
         int w = snprintf(request + len, sizeof request - len, "%s{\"i\":%u,\"q\":%u,\"a\":\"%s\"}",
-                         i ? "," : "", (unsigned)s_queue[i].item,
-                         (unsigned)vocab_grade_q(s_queue[i].answer),
-                         vocab_grade_action(s_queue[i].answer));
+                         i ? "," : "", (unsigned)s_ws->queue[i].item,
+                         (unsigned)vocab_grade_q(s_ws->queue[i].answer),
+                         vocab_grade_action(s_ws->queue[i].answer));
         if (w < 0 || len + (size_t)w >= sizeof request) return false;
         len += (size_t)w;
     }
@@ -959,25 +983,25 @@ static bool flush_queue_once(void) {
     http_rx_t rx = {0};                       // status only: the body is not needed
     int status = vocab_request(path, request, &rx, 1);
     if (status == 401 || status == 403) {
-        ESP_LOGW(TAG, "补传待配对 %d 保留 %u", status, s_queue_count);
+        ESP_LOGW(TAG, "补传待配对 %d 保留 %u", status, s_ws->queue_count);
         return false;
     }
     bool accept = status == 200 || (status >= 400 && status < 500);
     if (!accept) {
-        ESP_LOGW(TAG, "补传失败 %d 保留 %u", status, s_queue_count);
+        ESP_LOGW(TAG, "补传失败 %d 保留 %u", status, s_ws->queue_count);
         return false;
     }
-    vocab_grade_queue_remove(s_queue, &s_queue_count, take);
+    vocab_grade_queue_remove(s_ws->queue, &s_ws->queue_count, take);
     (void)queue_save();
     if (status != 200) ESP_LOGW(TAG, "补传被拒 %d 丢弃 %u", status, take);
-    ESP_LOGI(TAG, "补传 %u 条 status=%d 剩余=%u 累计丢弃=%u", take, status, s_queue_count,
-             s_queue_dropped);
+    ESP_LOGI(TAG, "补传 %u 条 status=%d 剩余=%u 累计丢弃=%u", take, status, s_ws->queue_count,
+             s_ws->queue_dropped);
     return true;
 }
 
 static void flush_queue(unsigned batches) {
     for (unsigned i = 0; i < batches; ++i)
-        if (!flush_queue_once() || !s_queue_count) break;
+        if (!flush_queue_once() || !s_ws->queue_count) break;
 }
 
 // ---- requests -------------------------------------------------------------
@@ -1291,7 +1315,7 @@ static void worker_fetch(uint16_t offset) {
         // request and no delay. A failure only keeps the queue for the idle
         // retry / next visit and does not block the page.
         flush_queue(VOCAB_FLUSH_BATCHES);
-        s_flush_needed = s_queue_count > 0;
+        s_flush_needed = s_ws->queue_count > 0;
         int cached = fetch_snapshot();
         if (cached == 0) return;         // page 0 already served from the cache
         if (cached < 0 && cached != VOCAB_SNAPSHOT_LOCAL) {
@@ -1430,7 +1454,13 @@ static void vocab_task(void *arg) {
             if (xQueuePeek(s_ctrl, &pending, 0) == pdTRUE && pending.kind != CMD_STOP) {
                 atomic_store(&s_retire, false);
             } else {
+                // Publish "no page buffers" before the task handle so a
+                // concurrent xz_vocab_fetch() allocates a fresh block instead of
+                // reusing the one this task is about to free.
+                vocab_workspace_t *stale = s_ws;
+                s_ws = NULL;
                 s_task = NULL;
+                workspace_release(stale);
                 vTaskDelete(NULL);
             }
         }
@@ -1465,7 +1495,7 @@ static void vocab_task(void *arg) {
         if (s_flush_needed && !atomic_load(&s_cancelled)) {
             s_flush_needed = false;
             atomic_store(&s_busy, true);
-            bool more = flush_queue_once() && s_queue_count > 0;
+            bool more = flush_queue_once() && s_ws->queue_count > 0;
             atomic_store(&s_busy, false);
             if (more) s_flush_needed = true;
         }
@@ -1474,6 +1504,15 @@ static void vocab_task(void *arg) {
 
 static bool ensure_worker(void) {
     if (s_task) return true;
+    // Page-scoped RAM lives exactly as long as the worker: allocate it here
+    // (page open) and release it in the retire path (page closed).
+    if (!workspace_acquire()) return false;
+    // A fresh worker starts with a clean retire flag. cancel() may have retired
+    // the previous worker while its FLUSH/STOP commands were still queued; the
+    // new worker must drain them (STOP is a no-op) instead of retiring on the
+    // very first loop because the stale flag is still set. Without this the
+    // second visit to the page would leave FETCH queued with no worker.
+    atomic_store(&s_retire, false);
     // Queues survive a retired worker; only the task/stack is recreated.
     if (!s_ctrl) {
         s_ctrl = xQueueCreate(VOCAB_CTRL_DEPTH, sizeof(vocab_cmd_t));
@@ -1492,6 +1531,8 @@ failed:
     if (s_grades) vQueueDelete(s_grades);
     if (s_events) vQueueDelete(s_events);
     s_ctrl = s_grades = s_events = NULL;
+    workspace_release(s_ws);
+    s_ws = NULL;
     return false;
 }
 

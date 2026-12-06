@@ -50,7 +50,7 @@ static void copy_trunc(char *dst, int cap, const char *src, int len) {
 
 void profile_ctl_init(profile_data_t *d) {
     memset(d, 0, sizeof(*d));
-    copy_trunc(d->name,     sizeof d->name,     "FoloToy", 7);
+    copy_trunc(d->name,     sizeof d->name,     "AI Passport", 11);
     copy_trunc(d->role,     sizeof d->role,     "NETRUNNER", 9);
     copy_trunc(d->subtitle, sizeof d->subtitle, "", 0);
     d->battery = 82; d->level = 1; d->xp = 0; d->xp_max = 100; d->online = true;

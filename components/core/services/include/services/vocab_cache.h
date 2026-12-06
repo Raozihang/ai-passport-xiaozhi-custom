@@ -24,7 +24,9 @@
 #define VOCAB_CACHE_CHUNK_BYTES 3200
 #define VOCAB_CACHE_META_BYTES 64
 #define VOCAB_CACHE_STATES_BYTES (16 + VOCAB_CACHE_MAX_WORDS)
-#define VOCAB_GRADE_QUEUE_MAX 200
+// One offline day is at most 100 words, so a 100-entry FIFO covers a full
+// cache-free day plus repeats; deeper queues only cost page-time RAM and NVS.
+#define VOCAB_GRADE_QUEUE_MAX 100
 #define VOCAB_GRADE_QUEUE_BYTES (16 + VOCAB_GRADE_QUEUE_MAX * 4)
 #define VOCAB_CACHE_DATE_BYTES 11
 #define VOCAB_CACHE_VERSION_BYTES 32

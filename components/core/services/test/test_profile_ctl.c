@@ -4,7 +4,7 @@
 
 TEST_CASE("profile default has new fields", "[profile]") {
     profile_data_t d; profile_ctl_init(&d);
-    TEST_ASSERT_EQUAL_STRING("FoloToy", d.name);
+    TEST_ASSERT_EQUAL_STRING("AI Passport", d.name);
     TEST_ASSERT_EQUAL_INT(0, d.token);
     TEST_ASSERT_EQUAL_INT(TOKEN_MAX_DEFAULT, d.token_max);
     TEST_ASSERT_EQUAL_INT(5, d.sleep_min);
