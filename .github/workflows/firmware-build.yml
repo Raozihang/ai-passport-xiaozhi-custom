@@ -66,13 +66,28 @@ jobs:
           echo "app=$SIZE limit=$LIMIT"
           test "$SIZE" -le "$LIMIT"
 
+      - name: Validate partition table
+        shell: bash
+        run: |
+          set -e
+          . "$IDF_PATH/export.sh" >/dev/null
+          # Fails on overlap, out-of-flash entries or an unaligned table.
+          python "$IDF_PATH/components/partition_table/gen_esp32part.py" \
+            --flash-size 8MB partitions-miniapp.csv build/partition_table/partition-table.check.bin
+          python "$IDF_PATH/components/partition_table/gen_esp32part.py" \
+            build/partition_table/partition-table.check.bin
+
       - name: Merge full image
         shell: bash
         run: |
           set -e
           . "$IDF_PATH/export.sh" >/dev/null
-          python -m esptool --chip esp32c3 merge_bin -o FoloToy-AI-Passport-full.bin --flash_mode dio --flash_freq 80m --flash_size 8MB 0x0 build/bootloader/bootloader.bin 0x8000 build/partition_table/partition-table.bin 0x10000 build/trae_card.bin 0x2de000 build/petart.bin 0x3bb000 build/companion/companion.bin 0x54d000 build/imgava.bin
+          # Recording layout: recording/reserve/assets/reserve2 are reclaimed
+          # data partitions, so only firmware-owned segments are merged.
+          python -m esptool --chip esp32c3 merge_bin -o FoloToy-AI-Passport-full.bin --flash_mode dio --flash_freq 80m --flash_size 8MB 0x0 build/bootloader/bootloader.bin 0x8000 build/partition_table/partition-table.bin 0x10000 build/trae_card.bin 0x54d000 build/imgava.bin
           ls -l FoloToy-AI-Passport-full.bin
+          SIZE=$(stat -c%s FoloToy-AI-Passport-full.bin)
+          test "$SIZE" -le $((0x56d000))
 
       - name: Write manifest
         shell: bash

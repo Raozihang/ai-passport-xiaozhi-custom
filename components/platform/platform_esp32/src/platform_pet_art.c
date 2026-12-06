@@ -14,14 +14,18 @@ bool platform_pet_art_map(const void **data, size_t *size) {
     *data = NULL; *size = 0;
     if (mapped) { *data = mapped; *size = mapped_size; return true; }
     const esp_partition_t *part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, 0x40, "petart");
-    if (!part || part->encrypted ||
+    // Mini-program layouts reclaim this partition for the recording store.
+    // A missing pack only disables artwork, so boot stays quiet about it and
+    // reports one WARN from the application layer instead.
+    if (!part) return false;
+    if (part->encrypted ||
 #ifndef PASSPORT_MINIAPP
-        part->address != 0x500000 || !part->readonly || part->size != 0xe9000
+        part->address != 0x500000 || !part->readonly || part->size != 0xe9000 ||
 #else
-        part->size != 0xdd000
+        part->size < 64 ||
 #endif
-        ) {
-        ESP_LOGW(TAG, "Missing or incompatible petart partition"); return false;
+        part->size > 0x100000) {
+        ESP_LOGW(TAG, "Unusable petart partition"); return false;
     }
     uint8_t header[64];
     if (esp_partition_read(part, 0, header, sizeof(header)) != ESP_OK || memcmp(header, "PTP1", 4)) {

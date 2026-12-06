@@ -8,6 +8,7 @@ idf_component_register(
          "src/identity_nvs.c" "src/provision_console.c" "src/token_mac_esp.c"
          "src/audio_store.c" "src/platform_clicker.c" "src/clicker_device_info.c" "src/clicker_bond_store.c"
          "src/avatar_store.c" "src/platform_pet_art.c" "src/wifi_ads.c"
+         "src/recording_store.c"
     INCLUDE_DIRS "include"
     REQUIRES ports services driver esp_lcd
     PRIV_REQUIRES presentation esp_lvgl_port button esp_codec_dev esp_hw_support bt nvs_flash

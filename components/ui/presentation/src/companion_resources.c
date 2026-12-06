@@ -29,12 +29,16 @@ bool companion_resources_init(void) {
     return true;
   const esp_partition_t *part =
       esp_partition_find_first(ESP_PARTITION_TYPE_DATA, 0x41, "companion");
+  // The mini-program layout reclaims this partition for the recording store.
+  // Absent packs degrade silently; only one WARN is emitted by the app layer.
+  if (!part)
+    return false;
 #ifdef PASSPORT_MINIAPP
   const unsigned format = 4;
-  if (!part || part->size < COMPANION_SIZE || part->encrypted)
+  if (part->size < COMPANION_SIZE || part->encrypted)
 #else
   const unsigned format = 3;
-  if (!part || part->address != 0x600000 || part->size != 0x200000 ||
+  if (part->address != 0x600000 || part->size != 0x200000 ||
       !part->readonly || part->encrypted)
 #endif
     return false;
@@ -55,25 +59,37 @@ bool companion_resources_init(void) {
     end = at + n;
   }
   valid = valid && u32(p + 20) == 32;
-  const esp_partition_t *body_part = valid ?
-      esp_partition_find_first(ESP_PARTITION_TYPE_DATA, 0x40, "petart") : NULL;
+  if (!valid) {
+    esp_partition_munmap(handle);
+    ESP_LOGW("companion", "Unusable companion resource pack");
+    return false;
+  }
+  const esp_partition_t *body_part =
+      esp_partition_find_first(ESP_PARTITION_TYPE_DATA, 0x40, "petart");
   const void *body = NULL;
-  if (!body_part ||
+  // A missing petart partition is expected on the recording layout: skip the
+  // body font quietly and let the caller report one startup WARN.
+  if (!body_part) {
+    esp_partition_munmap(handle);
+    return false;
+  }
 #ifndef PASSPORT_MINIAPP
-      body_part->address != 0x500000 || !body_part->readonly ||
+  if (body_part->address != 0x500000 || !body_part->readonly ||
+#else
+  if (
 #endif
       body_part->size < BODY_FONT_OFFSET + BODY_FONT_SIZE || body_part->encrypted ||
       esp_partition_mmap(body_part, BODY_FONT_OFFSET, BODY_FONT_SIZE,
                          ESP_PARTITION_MMAP_DATA, &body, &body_handle) != ESP_OK) {
-    valid = false;
-  } else if (memcmp(body, body_header, sizeof body_header) ||
-             esp_rom_crc32_le(0, (const uint8_t *)body + 16, BODY_FONT_SIZE - 16) != BODY_FONT_CRC) {
-    esp_partition_munmap(body_handle);
-    valid = false;
-  }
-  if (!valid) {
     esp_partition_munmap(handle);
-    ESP_LOGE("companion", "Missing/mismatched resource pack");
+    ESP_LOGW("companion", "Unusable petart body font partition");
+    return false;
+  }
+  if (memcmp(body, body_header, sizeof body_header) ||
+      esp_rom_crc32_le(0, (const uint8_t *)body + 16, BODY_FONT_SIZE - 16) != BODY_FONT_CRC) {
+    esp_partition_munmap(body_handle);
+    esp_partition_munmap(handle);
+    ESP_LOGW("companion", "Mismatched petart body font");
     return false;
   }
   const uint8_t *body_bytes = body;

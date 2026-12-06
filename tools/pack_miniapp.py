@@ -4,31 +4,39 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-import struct
 
-from body_font_pack import split as split_fonts
-from pet_art_pack import validate_pack
-from compact_faces import STRIPS
-from companion_pack import validate as validate_companion
-
-from check_installer import JOURNAL, PROTECTED, SECTOR, check, partitions, verify_esp
+from check_installer import check, partitions, verify_esp
 
 APP_OFFSET = 0x10000
 MAX_DOWNLOAD = 6_000_000  # Also fits clients that interpret MB as decimal.
+# Every image the mini-program layout may add to the merged BIN. The recording
+# layout flashes only imgava; petart/companion are absent and must not appear.
+OPTIONAL_IMAGES = ("imgava",)
 
 
 def build(directory):
     flash = json.loads((directory / "flasher_args.json").read_text())
     table = (directory / flash["partition-table"]["file"]).read_bytes()
     parts = partitions(table)
-    expected = {"bootloader":0, "partition-table":0x8000, "app":APP_OFFSET,
-                **{name:parts[name][2] for name in ("petart", "companion", "imgava")}}
+    expected = {"bootloader": 0, "partition-table": 0x8000, "app": APP_OFFSET}
+    # Map every additional flashed image back to its partition label so the
+    # merged image tracks the partition table instead of a hard-coded layout.
+    for address, file in flash["flash_files"].items():
+        offset = int(address, 0)
+        if offset in expected.values():
+            continue
+        label = next((name for name, value in parts.items() if value[2] == offset), None)
+        check(label is not None, "Flash input outside any partition")
+        check(label in OPTIONAL_IMAGES, "Unexpected flash input: " + label)
+        check(flash[label]["offset"] == hex(offset) and flash[label]["file"] == file,
+              "Manifest disagreement for " + label)
+        expected[label] = offset
     check({int(k, 0) for k in flash["flash_files"]} == set(expected.values()), "Unexpected flash inputs")
-    check(parts["factory"][:3] == (0,0,APP_OFFSET) and parts["factory"][3] <= 0x600000,
+    check(parts["factory"][:3] == (0, 0, APP_OFFSET) and parts["factory"][3] <= 0x600000,
           "Invalid factory application slot")
     image = bytearray()
     payloads = {}
-    for name, start in sorted(expected.items(), key=lambda item:item[1]):
+    for name, start in sorted(expected.items(), key=lambda item: item[1]):
         entry = flash[name]
         check(int(entry["offset"], 0) == start and flash["flash_files"][hex(start)] == entry["file"],
               "Manifest disagreement for " + name)
@@ -39,7 +47,7 @@ def build(directory):
             check(b"UP held: booting permanent recovery" in data, "Missing permanent Recovery hook")
         if name == "imgava":
             end = int.from_bytes(data[8:12], "little")
-            check(data[:4] == b"AVA1" and 16 <= end <= len(data) and data[end:] == b'\xff'*(len(data)-end),
+            check(data[:4] == b"AVA1" and 16 <= end <= len(data) and data[end:] == b'\xff' * (len(data) - end),
                   "Invalid avatar length or padding")
             data = data[:end]
         partition_name = "factory" if name == "app" else name
@@ -49,26 +57,6 @@ def build(directory):
         image.extend(b'\xff' * (start - len(image)))
         image.extend(data)
         payloads[name] = data
-    faces = payloads["companion"]
-    entries = validate_companion(faces)
-    check(int.from_bytes(faces[4:8], "little") == 4, "Expected compact face pack")
-    for at, size in entries[2:]:
-        frame = faces[at:at+size]
-        offsets = struct.unpack_from(f"<{STRIPS+1}H", frame, 4)
-        check(offsets[0] == 4 + 2*(STRIPS+1) and offsets[-1] == len(frame) and
-              all(x < y for x,y in zip(offsets, offsets[1:])), "Invalid face strip index")
-    face_sha = hashlib.sha256(faces).hexdigest()
-    check(("COMPANION-SHA256:" + face_sha).encode() in payloads["app"], "Mismatched face pack")
-    body = (directory / "companion/body_font.bin").read_bytes()
-    catalog = json.loads((directory / "petart_catalog.json").read_text())
-    sprites, bundled_font = split_fonts(payloads["petart"], catalog)
-    validate_pack(sprites, catalog)
-    check(catalog["capacity"] == parts["petart"][3] and
-          (catalog["body_font"]["offset_in_partition"] == 0x10000 or catalog["offset"] == parts["petart"][2]),
-          "Mismatched sprite partition")
-    check(bundled_font == body and
-          ("BODYFONT-SHA256:" + hashlib.sha256(body).hexdigest()).encode() in payloads["app"],
-          "Mismatched body font")
     check(len(image) < MAX_DOWNLOAD, "Mini-program download exceeds the size goal")
     return image
 

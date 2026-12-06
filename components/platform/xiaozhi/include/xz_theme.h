@@ -8,7 +8,13 @@ enum {
   XZ_EMOTIONS = 21,
   XZ_ICON_EDGE = 32,
   XZ_ICON_BYTES = 32 * 32 * 3,
+  /* The mini-program layout shrinks the backing assets partition to 192 KiB;
+   * larger official theme packs are rejected instead of overflowing it. */
+#ifdef PASSPORT_MINIAPP
+  XZ_THEME_LIMIT = 0x30000,
+#else
   XZ_THEME_LIMIT = 0xe6000,
+#endif
   XZ_CACHE_LIMIT = 0x17000
 };
 typedef struct {

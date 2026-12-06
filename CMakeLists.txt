@@ -101,6 +101,9 @@ add_dependencies(flash avatar_pack_bin)
 
 # Shared Dodge/home-avatar PSR1 payloads use the legacy petart name. Existing
 # runtime/identity partitions retain their exact deployed addresses and sizes.
+# The mini-program layout reclaims petart/companion for the recording store, so
+# those two resource images are only generated for the full USB layout.
+if(NOT PASSPORT_MINIAPP)
 partition_table_get_partition_info(petart_offset "--partition-name petart" "offset")
 partition_table_get_partition_info(petart_size "--partition-name petart" "size")
 set(petart_bin "${CMAKE_BINARY_DIR}/petart.bin")
@@ -124,6 +127,7 @@ add_dependencies(flash pet_art_pack_bin)
 # Never span the identity/runtime regions with a raw image.
 partition_table_get_partition_info(companion_offset "--partition-name companion" "offset")
 esptool_py_flash_target_image(flash companion "${companion_offset}" "${CMAKE_BINARY_DIR}/companion/companion.bin")
+endif()  # NOT PASSPORT_MINIAPP
 
 # esp_audio_codec 2.5 already links absolute imported archives. Its redundant
 # raw '-L path' item is split by the linker when the checkout path has spaces.
