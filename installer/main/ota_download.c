@@ -142,7 +142,8 @@ static const esp_partition_t *part_at(const flash_plan_t *p, uint32_t at) {
 
 static bool load_plan(flash_plan_t *p, size_t size) {
     static const struct { esp_partition_type_t type; int subtype; const char *name; } ranges[] = {
-        {ESP_PARTITION_TYPE_APP, 0, "factory"}, {ESP_PARTITION_TYPE_DATA, 0x82, "imgava"}
+        {ESP_PARTITION_TYPE_APP, 0, "factory"}, {ESP_PARTITION_TYPE_DATA, 0x82, "imgava"},
+    {ESP_PARTITION_TYPE_DATA, 0x40, "petart"}, {ESP_PARTITION_TYPE_DATA, 0x41, "companion"}
     };
     uint32_t end = OTA_APP_OFFSET;
     for (unsigned i = 0; i < PLAN_PARTS; ++i) {

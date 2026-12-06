@@ -3,15 +3,14 @@
 nvs,         data,nvs,     0x9000,  0x6000
 phy_init,    data,phy,     0xf000,  0x1000
 factory,     app, factory, 0x10000, 0x2ce000
-# Reclaimed petart+companion tail (0x2de000..0x54d000 = 0x26f000): 2 MiB SPIFFS
-# recording store plus an unassigned reserve. imgava keeps its deployed offset.
-recording,   data,spiffs,  0x2de000,0x200000
-reserve,     data,0x40,    0x4de000,0x6f000
+# petart (body font) and companion (portrait art) are required by the custom UI.
+petart,      data,0x40,    0x2de000,0xdd000
+companion,   data,0x41,    0x3bb000,0x192000
 imgava,      data,spiffs,  0x54d000,0x20000
 # Reclaimed assets tail (0x56d000..0x653000 = 0xe6000): 192 KiB theme pack area
-# (down from 920 KiB) and a reserve. theme_cache keeps its deployed offset.
+# (down from 920 KiB) + 744 KiB recording store. theme_cache keeps its offset.
 assets,      data,spiffs,  0x56d000,0x30000
-reserve2,    data,0x41,    0x59d000,0xb6000
+recording,   data,spiffs,  0x59d000,0xb6000
 theme_cache, data,0x42,    0x653000,0x17000
 cardid,      data,nvs,     0x66a000,0x4000
 imgframe,    data,spiffs,  0x66e000,0x26000
