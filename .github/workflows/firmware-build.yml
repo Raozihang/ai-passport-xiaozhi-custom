@@ -32,8 +32,7 @@ jobs:
           set -e
           . "$IDF_PATH/export.sh" >/dev/null 2>&1 || true
           python -m pip --version
-          python -m pip install --no-cache-dir --break-system-packages pillow 2>/dev/null \
-            || python -m pip install --no-cache-dir pillow
+          python -m pip install --no-cache-dir --break-system-packages pillow 2>/dev/null || python -m pip install --no-cache-dir pillow
           python -c "import PIL; print('Pillow', PIL.__version__)"
 
       - name: Resolve version
@@ -47,16 +46,8 @@ jobs:
             VER="2.1.0-xiaozhi.44-custom.0"
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
-          python - "$VER" <<'PY'
-import sys, re, pathlib
-ver = sys.argv[1]
-p = pathlib.Path("CMakeLists.txt")
-t = p.read_text(encoding="utf-8")
-t2 = re.sub(r'set\(PROJECT_VER "[^"]*"\)', f'set(PROJECT_VER "{ver}")', t, count=1)
-assert t2 != t, "PROJECT_VER not found"
-p.write_text(t2, encoding="utf-8")
-print("PROJECT_VER =", ver)
-PY
+          export VER
+          python -c "import os,re,pathlib;ver=os.environ['VER'];p=pathlib.Path('CMakeLists.txt');t=p.read_text(encoding='utf-8');t2=re.sub(r'set\\(PROJECT_VER \"[^\"]*\"\\)','set(PROJECT_VER \"'+ver+'\")',t,count=1);assert t2!=t,'PROJECT_VER not found';p.write_text(t2,encoding='utf-8');print('PROJECT_VER =',ver)"
 
       - name: Build (miniapp layout)
         shell: bash
@@ -64,11 +55,7 @@ PY
           set -e
           . "$IDF_PATH/export.sh" >/dev/null
           mkdir -p build
-          idf.py -B build \
-            -D SDKCONFIG="$PWD/build/sdkconfig" \
-            -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.miniapp.defaults" \
-            -DPASSPORT_MINIAPP=ON \
-            build
+          idf.py -B build -D SDKCONFIG="$PWD/build/sdkconfig" -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.miniapp.defaults" -DPASSPORT_MINIAPP=ON build
 
       - name: Check app fits factory partition
         shell: bash
@@ -84,31 +71,17 @@ PY
         run: |
           set -e
           . "$IDF_PATH/export.sh" >/dev/null
-          python -m esptool --chip esp32c3 merge_bin \
-            -o FoloToy-AI-Passport-full.bin \
-            --flash_mode dio --flash_freq 80m --flash_size 8MB \
-            0x0 build/bootloader/bootloader.bin \
-            0x8000 build/partition_table/partition-table.bin \
-            0x10000 build/trae_card.bin \
-            0x2de000 build/petart.bin \
-            0x3bb000 build/companion/companion.bin \
-            0x54d000 build/imgava.bin
+          python -m esptool --chip esp32c3 merge_bin -o FoloToy-AI-Passport-full.bin --flash_mode dio --flash_freq 80m --flash_size 8MB 0x0 build/bootloader/bootloader.bin 0x8000 build/partition_table/partition-table.bin 0x10000 build/trae_card.bin 0x2de000 build/petart.bin 0x3bb000 build/companion/companion.bin 0x54d000 build/imgava.bin
           ls -l FoloToy-AI-Passport-full.bin
 
       - name: Write manifest
         shell: bash
         run: |
           set -e
-          VER="${{ steps.ver.outputs.version }}"
-          SIZE=$(stat -c%s FoloToy-AI-Passport-full.bin)
-          SHA=$(sha256sum FoloToy-AI-Passport-full.bin | awk '{print $1}')
-          python - "$VER" "$SIZE" "$SHA" <<'PY'
-import json, sys
-ver, size, sha = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-manifest = {"version": ver, "size": size, "sha256": sha}
-open("manifest.json", "w", encoding="utf-8").write(json.dumps(manifest, ensure_ascii=False, indent=2))
-print(json.dumps(manifest, ensure_ascii=False))
-PY
+          export VER="${{ steps.ver.outputs.version }}"
+          export SIZE=$(stat -c%s FoloToy-AI-Passport-full.bin)
+          export SHA=$(sha256sum FoloToy-AI-Passport-full.bin | awk '{print $1}')
+          python -c "import json,os;json.dump({'version':os.environ['VER'],'size':int(os.environ['SIZE']),'sha256':os.environ['SHA']},open('manifest.json','w',encoding='utf-8'),ensure_ascii=False,indent=2);print(open('manifest.json',encoding='utf-8').read())"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
