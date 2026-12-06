@@ -74,7 +74,11 @@ typedef struct {
 
 static const mask_t MASKS[] = {
     {"hand_l", &boot_hand_l, BOOT_HAND_L_W, BOOT_HAND_L_H, BOOT_HAND_L_X, BOOT_HAND_L_Y},
+    {"hand_l_shadow", &boot_hand_l_shadow, BOOT_HAND_L_SHADOW_W, BOOT_HAND_L_SHADOW_H,
+     BOOT_HAND_L_SHADOW_X, BOOT_HAND_L_SHADOW_Y},
     {"hand_r", &boot_hand_r, BOOT_HAND_R_W, BOOT_HAND_R_H, BOOT_HAND_R_X, BOOT_HAND_R_Y},
+    {"hand_r_shadow", &boot_hand_r_shadow, BOOT_HAND_R_SHADOW_W, BOOT_HAND_R_SHADOW_H,
+     BOOT_HAND_R_SHADOW_X, BOOT_HAND_R_SHADOW_Y},
     {"clasp", &boot_clasp, BOOT_CLASP_W, BOOT_CLASP_H, BOOT_CLASP_X, BOOT_CLASP_Y},
     {"clasp_shadow", &boot_clasp_shadow, BOOT_CLASP_SHADOW_W, BOOT_CLASP_SHADOW_H,
      BOOT_CLASP_SHADOW_X, BOOT_CLASP_SHADOW_Y},
@@ -94,10 +98,20 @@ static void check_descriptors(void) {
          BOOT_HAND_L_DESIGN_Y == 34);
   assert(BOOT_HAND_L_W == BOOT_HAND_L_DESIGN_W && BOOT_HAND_L_H + BOOT_HAND_L_CROP_TOP <= BOOT_HAND_L_DESIGN_H &&
          BOOT_HAND_L_X == BOOT_HAND_L_DESIGN_X && BOOT_HAND_L_Y == BOOT_HAND_L_DESIGN_Y + BOOT_HAND_L_CROP_TOP);
+  /* The shadow sprite covers the same design box as its base; only the
+   * transparent top trim differs, so the design origin must match. */
+  assert(BOOT_HAND_L_SHADOW_DESIGN_W == BOOT_HAND_L_DESIGN_W &&
+         BOOT_HAND_L_SHADOW_DESIGN_H == BOOT_HAND_L_DESIGN_H);
+  assert(BOOT_HAND_L_SHADOW_X == BOOT_HAND_L_DESIGN_X &&
+         BOOT_HAND_L_SHADOW_Y == BOOT_HAND_L_DESIGN_Y + BOOT_HAND_L_SHADOW_CROP_TOP);
   assert(BOOT_HAND_R_DESIGN_W == 122 && BOOT_HAND_R_DESIGN_H == 63 && BOOT_HAND_R_DESIGN_X == 122 &&
          BOOT_HAND_R_DESIGN_Y == 60);
   assert(BOOT_HAND_R_W == BOOT_HAND_R_DESIGN_W && BOOT_HAND_R_H + BOOT_HAND_R_CROP_TOP <= BOOT_HAND_R_DESIGN_H &&
          BOOT_HAND_R_X == BOOT_HAND_R_DESIGN_X && BOOT_HAND_R_Y == BOOT_HAND_R_DESIGN_Y + BOOT_HAND_R_CROP_TOP);
+  assert(BOOT_HAND_R_SHADOW_DESIGN_W == BOOT_HAND_R_DESIGN_W &&
+         BOOT_HAND_R_SHADOW_DESIGN_H == BOOT_HAND_R_DESIGN_H);
+  assert(BOOT_HAND_R_SHADOW_X == BOOT_HAND_R_DESIGN_X &&
+         BOOT_HAND_R_SHADOW_Y == BOOT_HAND_R_DESIGN_Y + BOOT_HAND_R_SHADOW_CROP_TOP);
   assert(BOOT_CLASP_DESIGN_W == 246 && BOOT_CLASP_DESIGN_H == 124 && BOOT_CLASP_DESIGN_X == -2 &&
          BOOT_CLASP_DESIGN_Y == 56);
   assert(BOOT_CLASP_W == BOOT_CLASP_DESIGN_W && BOOT_CLASP_H + BOOT_CLASP_CROP_TOP <= BOOT_CLASP_DESIGN_H &&
@@ -108,7 +122,6 @@ static void check_descriptors(void) {
          BOOT_CLASP_SHADOW_Y == BOOT_CLASP_SHADOW_DESIGN_Y + BOOT_CLASP_SHADOW_CROP_TOP);
   assert(BOOT_LOGO_W == 164 && BOOT_LOGO_H == 27 && BOOT_LOGO_X == 38 && BOOT_LOGO_Y == 206);
   assert(BOOT_TAGLINE_W == 158 && BOOT_TAGLINE_H == 13 && BOOT_TAGLINE_X == 41 && BOOT_TAGLINE_Y == 245);
-  assert(BOOT_SILHOUETTE_COLOR == 0x3B2F2A);
   assert(BOOT_SKIN_COLOR == 0xE8C1B0);
   assert(BOOT_SHADOW_COLOR == 0x8C5340);
   assert(BOOT_LOGO_COLOR == 0x124191);
@@ -183,17 +196,23 @@ int main(int argc, char **argv) {
   assert(!ui_boot_drawn());
   assert(lv_obj_get_style_opa_layered(home, 0) == LV_OPA_TRANSP);
   lv_obj_t *overlay = lv_obj_get_child(lv_layer_top(), -1);
-  assert(overlay && lv_obj_get_child_count(overlay) == 6);
-  lv_obj_t *hand_l = lv_obj_get_child(overlay, 0), *hand_r = lv_obj_get_child(overlay, 1);
-  lv_obj_t *clasp = lv_obj_get_child(overlay, 2), *clasp_shadow = lv_obj_get_child(overlay, 3);
-  lv_obj_t *logo = lv_obj_get_child(overlay, 4), *tagline = lv_obj_get_child(overlay, 5);
-  lv_obj_t *hands[] = {hand_l, hand_r, clasp, clasp_shadow, logo, tagline};
-  for (unsigned i = 0; i < 6; i++) lv_obj_check_type(hands[i], &lv_image_class);
-  // The clasp layers are the topmost hand children so they cover the cross-fade.
-  assert(lv_obj_get_index(clasp) > lv_obj_get_index(hand_r));
+  assert(overlay && lv_obj_get_child_count(overlay) == 8);
+  lv_obj_t *hand_l = lv_obj_get_child(overlay, 0), *hand_l_shadow = lv_obj_get_child(overlay, 1);
+  lv_obj_t *hand_r = lv_obj_get_child(overlay, 2), *hand_r_shadow = lv_obj_get_child(overlay, 3);
+  lv_obj_t *clasp = lv_obj_get_child(overlay, 4), *clasp_shadow = lv_obj_get_child(overlay, 5);
+  lv_obj_t *logo = lv_obj_get_child(overlay, 6), *tagline = lv_obj_get_child(overlay, 7);
+  lv_obj_t *hands[] = {hand_l, hand_l_shadow, hand_r, hand_r_shadow, clasp, clasp_shadow, logo, tagline};
+  for (unsigned i = 0; i < 8; i++) lv_obj_check_type(hands[i], &lv_image_class);
+  // Every shadow sits directly above its base, and the clasp layers are the
+  // topmost hand children so they cover the cross-fade.
+  assert(lv_obj_get_index(hand_l_shadow) == lv_obj_get_index(hand_l) + 1);
+  assert(lv_obj_get_index(hand_r_shadow) == lv_obj_get_index(hand_r) + 1);
+  assert(lv_obj_get_index(clasp) > lv_obj_get_index(hand_r_shadow));
   assert(lv_obj_get_index(clasp_shadow) > lv_obj_get_index(clasp));
-  assert(lv_color_eq(lv_obj_get_style_image_recolor(hand_l, 0), lv_color_hex(BOOT_SILHOUETTE_COLOR)));
-  assert(lv_color_eq(lv_obj_get_style_image_recolor(hand_r, 0), lv_color_hex(BOOT_SILHOUETTE_COLOR)));
+  assert(lv_color_eq(lv_obj_get_style_image_recolor(hand_l, 0), lv_color_hex(BOOT_SKIN_COLOR)));
+  assert(lv_color_eq(lv_obj_get_style_image_recolor(hand_l_shadow, 0), lv_color_hex(BOOT_SHADOW_COLOR)));
+  assert(lv_color_eq(lv_obj_get_style_image_recolor(hand_r, 0), lv_color_hex(BOOT_SKIN_COLOR)));
+  assert(lv_color_eq(lv_obj_get_style_image_recolor(hand_r_shadow, 0), lv_color_hex(BOOT_SHADOW_COLOR)));
   assert(lv_color_eq(lv_obj_get_style_image_recolor(clasp, 0), lv_color_hex(BOOT_SKIN_COLOR)));
   assert(lv_color_eq(lv_obj_get_style_image_recolor(clasp_shadow, 0), lv_color_hex(BOOT_SHADOW_COLOR)));
   assert(lv_color_eq(lv_obj_get_style_image_recolor(logo, 0), lv_color_hex(BOOT_LOGO_COLOR)));
@@ -217,48 +236,68 @@ int main(int argc, char **argv) {
   all_white();
   assert(lv_obj_get_x(hand_l) == -(int)BOOT_HAND_L_W + BOOT_HAND_L_X && lv_obj_get_x(hand_r) == W + 2);
   assert(lv_obj_get_y(hand_l) == BOOT_HAND_L_Y && lv_obj_get_y(hand_r) == BOOT_HAND_R_Y);
+  assert(lv_obj_get_x(hand_l_shadow) == lv_obj_get_x(hand_l) &&
+         lv_obj_get_x(hand_r_shadow) == lv_obj_get_x(hand_r));
+  assert(lv_obj_get_y(hand_l_shadow) == BOOT_HAND_L_SHADOW_Y &&
+         lv_obj_get_y(hand_r_shadow) == BOOT_HAND_R_SHADOW_Y);
   assert(hidden(clasp) && hidden(clasp_shadow) && hidden(logo) && hidden(tagline));
   assert(lv_obj_get_style_opa(hand_l, 0) == LV_OPA_COVER);
+  assert(lv_obj_get_style_opa(hand_l_shadow, 0) == LV_OPA_COVER);
 
   SHOT_AT(300);
   assert(lv_obj_get_x(hand_l) > -(int)BOOT_HAND_L_W + BOOT_HAND_L_X && lv_obj_get_x(hand_l) < BOOT_HAND_L_X);
   assert(lv_obj_get_x(hand_r) > BOOT_HAND_R_X && lv_obj_get_x(hand_r) < W + 2);
+  // The shadow is glued to its base every frame, so the hand stays coloured.
+  assert(lv_obj_get_x(hand_l_shadow) == lv_obj_get_x(hand_l) &&
+         lv_obj_get_x(hand_r_shadow) == lv_obj_get_x(hand_r));
   assert(hidden(clasp) && hidden(clasp_shadow));
   int left_early = lv_obj_get_x(hand_l), right_early = lv_obj_get_x(hand_r);
   white_corners();
 
   SHOT_AT(650);
   assert(lv_obj_get_x(hand_l) > left_early && lv_obj_get_x(hand_r) < right_early);
+  assert(lv_obj_get_x(hand_l_shadow) == lv_obj_get_x(hand_l) &&
+         lv_obj_get_x(hand_r_shadow) == lv_obj_get_x(hand_r));
   assert(hidden(clasp) && hidden(clasp_shadow) && hidden(logo) && hidden(tagline));
 
   SHOT_AT(1000);
   // Both hands are nearly home before the last frame of the ease-out.
   assert(lv_obj_get_x(hand_l) <= BOOT_HAND_L_X && lv_obj_get_x(hand_l) >= BOOT_HAND_L_X - 5);
   assert(lv_obj_get_x(hand_r) >= BOOT_HAND_R_X && lv_obj_get_x(hand_r) <= BOOT_HAND_R_X + 5);
+  assert(lv_obj_get_x(hand_l_shadow) == lv_obj_get_x(hand_l) &&
+         lv_obj_get_x(hand_r_shadow) == lv_obj_get_x(hand_r));
   assert(hidden(clasp) && hidden(clasp_shadow));
 
   SHOT_AT(1150);
   assert(lv_obj_get_x(hand_l) == BOOT_HAND_L_X && lv_obj_get_y(hand_l) == BOOT_HAND_L_Y);
   assert(lv_obj_get_x(hand_r) == BOOT_HAND_R_X && lv_obj_get_y(hand_r) == BOOT_HAND_R_Y);
-  assert(!hidden(hand_l) && !hidden(hand_r));
+  assert(lv_obj_get_x(hand_l_shadow) == BOOT_HAND_L_X && lv_obj_get_y(hand_l_shadow) == BOOT_HAND_L_SHADOW_Y);
+  assert(lv_obj_get_x(hand_r_shadow) == BOOT_HAND_R_X && lv_obj_get_y(hand_r_shadow) == BOOT_HAND_R_SHADOW_Y);
+  assert(!hidden(hand_l) && !hidden(hand_l_shadow) && !hidden(hand_r) && !hidden(hand_r_shadow));
   assert(lv_obj_get_style_opa(hand_l, 0) == LV_OPA_COVER);
+  assert(lv_obj_get_style_opa(hand_l_shadow, 0) == LV_OPA_COVER);
   assert(hidden(clasp) && hidden(clasp_shadow) && hidden(logo) && hidden(tagline));
   expect_reset();
-  expect_layer(&boot_hand_l, BOOT_HAND_L_X, BOOT_HAND_L_Y, BOOT_SILHOUETTE_COLOR);
-  expect_layer(&boot_hand_r, BOOT_HAND_R_X, BOOT_HAND_R_Y, BOOT_SILHOUETTE_COLOR);
-  check_screen("silhouette hands");
+  // Draw order is base then shadow for each hand, both already in colour.
+  expect_layer(&boot_hand_l, BOOT_HAND_L_X, BOOT_HAND_L_Y, BOOT_SKIN_COLOR);
+  expect_layer(&boot_hand_l_shadow, BOOT_HAND_L_SHADOW_X, BOOT_HAND_L_SHADOW_Y, BOOT_SHADOW_COLOR);
+  expect_layer(&boot_hand_r, BOOT_HAND_R_X, BOOT_HAND_R_Y, BOOT_SKIN_COLOR);
+  expect_layer(&boot_hand_r_shadow, BOOT_HAND_R_SHADOW_X, BOOT_HAND_R_SHADOW_Y, BOOT_SHADOW_COLOR);
+  check_screen("colour hands");
   memlog("t1150 hands");
 
   SHOT_AT(1200);
   // 40 ms into the 60 ms cross-fade: hands 85/255, clasp 170/255, both visible.
-  assert(!hidden(hand_l) && !hidden(hand_r) && !hidden(clasp) && !hidden(clasp_shadow));
+  assert(!hidden(hand_l) && !hidden(hand_l_shadow) && !hidden(hand_r) && !hidden(hand_r_shadow));
+  assert(!hidden(clasp) && !hidden(clasp_shadow));
   assert(lv_obj_get_style_opa(hand_l, 0) == 85 && lv_obj_get_style_opa(hand_r, 0) == 85);
+  assert(lv_obj_get_style_opa(hand_l_shadow, 0) == 85 && lv_obj_get_style_opa(hand_r_shadow, 0) == 85);
   assert(lv_obj_get_style_opa(clasp, 0) == 170 && lv_obj_get_style_opa(clasp_shadow, 0) == 170);
   assert(hidden(logo) && hidden(tagline));
   memlog("t1200 crossfade");
 
   SHOT_AT(1260);
-  assert(hidden(hand_l) && hidden(hand_r));
+  assert(hidden(hand_l) && hidden(hand_l_shadow) && hidden(hand_r) && hidden(hand_r_shadow));
   assert(!hidden(clasp) && !hidden(clasp_shadow));
   assert(lv_obj_get_style_opa(clasp, 0) == LV_OPA_COVER && lv_obj_get_style_opa(clasp_shadow, 0) == LV_OPA_COVER);
   assert(lv_obj_get_x(clasp) == BOOT_CLASP_X && lv_obj_get_y(clasp) == BOOT_CLASP_Y);
@@ -333,8 +372,9 @@ int main(int argc, char **argv) {
   lv_mem_monitor(&last);
   /* No live block may grow; only an 8-byte allocator split is tolerated. */
   assert(initial.used_cnt == last.used_cnt && last.free_size + 64 >= initial.free_size);
-  printf("Nokia colour-lite boot: 6 Flash A4 masks, 12-frame timeline, exact "
-         "hand/clasp/final composites, 100 interrupted/completed lifetimes; LVGL peak %u bytes.\n",
+  printf("Nokia colour-lite boot: 8 Flash A4 masks (hand+clasp skin/shadow), 12-frame "
+         "timeline, exact colour-hand/clasp/final composites, 100 interrupted/completed "
+         "lifetimes; LVGL peak %u bytes.\n",
          (unsigned)last.max_used);
   return 0;
 }

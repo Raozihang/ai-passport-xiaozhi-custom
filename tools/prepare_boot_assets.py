@@ -4,9 +4,10 @@ The hand/clasp masks are *not* redrawn by this script.  They were matted from
 real footage once (catalogue, sizes and rest positions in
 ``assets/source/boot/a4/manifest.json``) and are committed here as LVGL A4
 binaries; the planner only repacks those bytes into the Flash-mapped C include.
-The clasp is drawn as two stacked A4 masks (calibrated skin base + shadow), the
-entering hands as a single silhouette tint, the wordmark/tagline are the
-public-domain Wikimedia text logo.  ``git diff`` must be empty after a run.
+Every hand and the clasp are drawn as two stacked A4 masks (calibrated skin base
++ shadow), so the entering hands are already in colour and the 60 ms cross-fade
+to the clasp never changes tint; the wordmark/tagline are the public-domain
+Wikimedia text logo.  ``git diff`` must be empty after a run.
 
 Outputs (all Flash-mapped, no runtime decode buffer):
   components/ui/presentation/src/boot_nokia_art.inc   A4 alpha masks
@@ -33,30 +34,30 @@ ART_INC = ROOT / "components/ui/presentation/src/boot_nokia_art.inc"
 CHIME_OUT = ROOT / "components/platform/xiaozhi/startup_chime.adpcm"
 
 # Palette: one tint per A4 mask, applied at draw time with image_recolor.
-SILHOUETTE_COLOR = 0x3B2F2A  # entering adult/child hands (print-plan silhouette)
-SKIN_COLOR = 0xE8C1B0        # clasp base layer, calibrated against the footage
-SHADOW_COLOR = 0x8C5340      # clasp shadow layer
+SKIN_COLOR = 0xE8C1B0        # hand / clasp base layer, calibrated against the footage
+SHADOW_COLOR = 0x8C5340      # hand / clasp shadow layer
 LOGO_COLOR = 0x124191        # Nokia blue
 TAGLINE_COLOR = 0x555555     # CONNECTING PEOPLE grey
 
-# (symbol, source A4 basename, colour role).  Draw order is chosen in ui_boot.c.
+# (symbol, source A4 basename, colour role).  Draw order is chosen in ui_boot.c;
+# each base is immediately followed by its shadow so the two never separate.
 ENTRIES = (
-    ("hand_l", "hand_l_base", "silhouette"),
-    ("hand_r", "hand_r_base", "silhouette"),
+    ("hand_l", "hand_l_base", "skin"),
+    ("hand_l_shadow", "hand_l_shadow", "shadow"),
+    ("hand_r", "hand_r_base", "skin"),
+    ("hand_r_shadow", "hand_r_shadow", "shadow"),
     ("clasp", "clasp_base", "skin"),
     ("clasp_shadow", "clasp_shadow", "shadow"),
     ("logo", "logo", "logo"),
     ("tagline", "tagline", "tagline"),
 )
 COLORS = {
-    "silhouette": SILHOUETTE_COLOR,
     "skin": SKIN_COLOR,
     "shadow": SHADOW_COLOR,
     "logo": LOGO_COLOR,
     "tagline": TAGLINE_COLOR,
 }
 COLOR_MACRO = {
-    "silhouette": "BOOT_SILHOUETTE_COLOR",
     "skin": "BOOT_SKIN_COLOR",
     "shadow": "BOOT_SHADOW_COLOR",
     "logo": "BOOT_LOGO_COLOR",
@@ -173,10 +174,11 @@ def emit_inc(masks):
         " * Nokia-style colour-lite boot art, 240x320.  Masks are LVGL A4",
         " * (high nibble = left pixel) and are tinted at draw time with",
         " * image_recolor, so the animation needs no decoded frame buffer.",
-        " * The clasp is two stacked masks (skin base + shadow); the entering",
-        " * hands use the silhouette tint.  Fully transparent top rows of the",
-        " * preview sprites are trimmed: BOOT_*_W/H/X/Y describe the Flash mask,",
-        " * BOOT_*_DESIGN_X/Y and BOOT_*_CROP_TOP map it back onto the preview design box. */",
+        " * Both hands and the clasp are two stacked masks (skin base + shadow),",
+        " * so the colour entry is already the final look.  Fully transparent top",
+        " * rows of the preview sprites are trimmed: BOOT_*_W/H/X/Y describe the",
+        " * Flash mask, BOOT_*_DESIGN_X/Y and BOOT_*_CROP_TOP map it back onto the",
+        " * preview design box. */",
         "",
         "#pragma once",
         '#include "lvgl.h"',
@@ -280,8 +282,9 @@ def main():
     art_bytes = sum(len(mask["data"]) for mask in masks)
     meta = {
         "animation": "Nokia-style colour-lite power-on, 240x320, 3.2 s, white "
-                     "background; real-footage hand masks (silhouette entrance), "
-                     "calibrated skin+shadow clasp, public-domain text wordmark",
+                     "background; real-footage hand masks (skin+shadow colour "
+                     "entrance), calibrated skin+shadow clasp, public-domain text "
+                     "wordmark",
         "source": SOURCES,
         "masks": {
             mask["symbol"]: {
@@ -305,8 +308,8 @@ def main():
         "flash": {
             "masks_total_bytes": art_bytes,
             "source_masks_total_bytes": sum(mask["source_bytes"] for mask in masks),
-            "previous_masks_total_bytes": 10464,
-            "increment_bytes": art_bytes - 10464,
+            "previous_masks_total_bytes": 37615,
+            "increment_bytes": art_bytes - 37615,
         },
         "chime": {
             "source": "self-composed four-note bell arpeggio; synthesized here, no recorded audio",
