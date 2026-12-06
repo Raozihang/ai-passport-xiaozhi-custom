@@ -15,8 +15,8 @@ add_executable(render_ui render_ui.c
     "${PRESENTATION}/src/ui_theme.c" "${PRESENTATION}/src/ui_profile.c" "${PRESENTATION}/src/ui_album.c"
     "${PRESENTATION}/src/ui_button_guide.c" "${PRESENTATION}/src/ui_selftest.c"
     "${PRESENTATION}/src/ui_licenses.c" "${PRESENTATION}/src/font_notices.c"
-    "${PRESENTATION}/src/ui_game.c" "${PRESENTATION}/src/ui_games.c" "${PRESENTATION}/src/bobo_art.c"
-    "${SERVICES}/src/dodge.c" "${SERVICES}/src/snake.c" "${SERVICES}/src/game2048.c"
+    "${PRESENTATION}/src/ui_game.c" "${PRESENTATION}/src/ui_games.c" "${PRESENTATION}/src/ui_minigames.c" "${PRESENTATION}/src/bobo_art.c"
+    "${SERVICES}/src/dodge.c" "${SERVICES}/src/snake.c" "${SERVICES}/src/game2048.c" "${SERVICES}/src/minigames.c"
     "${PRESENTATION}/src/ui_plays.c" "${SERVICES}/src/answer_content.c"
     "${PASSPORT_FONT_DIR}/ui_font_body.c" "${PASSPORT_FONT_DIR}/ui_font_title.c"
     "${PASSPORT_FONT_DIR}/ui_font_answer.c" "${PRESENTATION}/src/lv_font_cn_16.c"
@@ -24,7 +24,7 @@ add_executable(render_ui render_ui.c
 target_include_directories(render_ui PRIVATE "${PRESENTATION}/include" "${SERVICES}/include"
     "${REPO}/components/core/ports/include")
 target_link_libraries(render_ui PRIVATE lvgl m)
-target_compile_definitions(render_ui PRIVATE UI_GAMES_PREVIEW=1)
+target_compile_definitions(render_ui PRIVATE UI_GAMES_PREVIEW=1 UI_MG_PREVIEW=1)
 set(PASSPORT_PLAIN_FONT_DIR "" CACHE PATH "Optional plain-font reference for pixel-exact comparison")
 if(PASSPORT_PLAIN_FONT_DIR)
     get_target_property(render_sources render_ui SOURCES)
@@ -68,6 +68,19 @@ add_executable(test_games_ui test_games_ui.c
 target_include_directories(test_games_ui PRIVATE "${PRESENTATION}/include" "${SERVICES}/include")
 target_compile_definitions(test_games_ui PRIVATE UI_GAMES_PREVIEW=1)
 target_link_libraries(test_games_ui PRIVATE lvgl m)
+# 「更多游戏」合集:列表页 + 10 个游戏页,真实服务层逻辑 + 生产页面外壳。
+add_executable(test_minigames_ui test_minigames_ui.c
+    "${PRESENTATION}/src/ui_theme.c" "${PRESENTATION}/src/ui_minigames.c"
+    "${SERVICES}/src/minigames.c"
+    "${PASSPORT_FONT_DIR}/ui_font_body.c" "${PASSPORT_FONT_DIR}/ui_font_title.c"
+    "${PASSPORT_FONT_DIR}/ui_font_caption.c" "${PASSPORT_FONT_DIR}/ui_font_book.c"
+    "${PRESENTATION}/src/lv_font_cn_16.c" "${PRESENTATION}/src/lv_font_cn_24.c"
+    "${PRESENTATION}/src/passport_font_blocks.c" "${PRESENTATION}/vendor/puff/puff.c")
+target_include_directories(test_minigames_ui PRIVATE "${PRESENTATION}/include" "${SERVICES}/include")
+target_compile_definitions(test_minigames_ui PRIVATE UI_MG_PREVIEW=1)
+target_compile_options(test_minigames_ui PRIVATE -UNDEBUG)
+target_link_libraries(test_minigames_ui PRIVATE lvgl m ZLIB::ZLIB)
+add_test(NAME minigames_navigation COMMAND test_minigames_ui)
 add_executable(test_ui_licenses test_ui_licenses.c
     "${PRESENTATION}/src/ui_theme.c" "${PRESENTATION}/src/ui_profile.c" "${PRESENTATION}/src/ui_album.c"
     "${PRESENTATION}/src/ui_licenses.c" "${PRESENTATION}/src/font_notices.c"
