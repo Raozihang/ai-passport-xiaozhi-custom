@@ -12,6 +12,9 @@ typedef struct {
 typedef struct {
   char name[80], url[256];
 } xz_station_t;
+/* Companion playlist origin. The list and its MP3 files are served over plain
+ * HTTP on this explicit origin; xz_web.c trusts exactly this prefix. */
+#define XZ_MUSIC_ORIGIN "http://103.116.246.203:8443"
 typedef bool (*xz_body_fn)(const char *data, size_t length, void *context);
 /* A visitor returning false finishes an otherwise successful transfer early. */
 bool xz_http_visit(const char *url, xz_body_fn receive, void *context);
@@ -28,6 +31,13 @@ void xz_weather_release_task_cache(void);
 bool xz_radio_query(const cJSON *args, bool play, char *reply, size_t capacity);
 bool xz_radio_queued(void);
 const xz_station_t *xz_radio_select(int step);
+// Built-in preset catalog for the city-radio page (UI order == preset index).
+unsigned xz_radio_preset_count(void);
+const char *const *xz_radio_preset_names(void);
+// Makes the preset catalog current and returns that preset (for UI-started play).
+const xz_station_t *xz_radio_force(unsigned preset);
+// One track of the cached "my music" playlist; owned by xz_music.c.
+const xz_station_t *xz_music_station(unsigned index);
 void xz_radio_unqueue(void);
 void xz_radio_forget(void);
 const char *xz_arg_text(const cJSON *args, const char *key);

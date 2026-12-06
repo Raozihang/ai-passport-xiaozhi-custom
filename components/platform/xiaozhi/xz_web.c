@@ -97,7 +97,12 @@ static bool visit(const char *url, xz_body_fn receive, void *ctx) {
     base[origin] = 0;
     bool quote_api = !strcmp(base, "https://searchapi.eastmoney.com") ||
                      !strcmp(base, "https://push2.eastmoney.com");
-    if (!public_dns(base))
+    // The companion playlist is an explicit plain-HTTP origin shared with the
+    // vocabulary service. Trust exactly this prefix; every other origin still
+    // has to be a public DNS name that resolves to public addresses.
+    bool music = !strncmp(base, XZ_MUSIC_ORIGIN, sizeof XZ_MUSIC_ORIGIN - 1) &&
+                 (base[sizeof XZ_MUSIC_ORIGIN - 1] == '/' || !base[sizeof XZ_MUSIC_ORIGIN - 1]);
+    if (!music && !public_dns(base))
       return false;
     header_t h = {0};
     esp_http_client_config_t cfg = {.url = current,

@@ -16,6 +16,7 @@
 #include "services/answer_content.h"
 #include "services/play_runtime.h"
 #include "xz_vocab.h"
+#include "xz_music.h"
 #include "esp_attr.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -51,6 +52,9 @@ static bool xz_confirm_armed, home_confirm_armed;
 static bool home_available;
 // Page that launched the currently active child: PLAY_HOME or PLAY_MENU.
 static int play_origin = PLAY_MENU;
+// The radio/music page launched the running voice session: returning from it
+// lands on the app grid instead of the heart page.
+static bool media_return_grid;
 // 覆盖页（名片/背单词）在按下时消费掉了 UP/DOWN，同一按住的 LONG 不能再落到
 // 对话页长按快捷方式（否则“用上键关名片”会立刻被 LONG 重新打开）。
 static bool xz_overlay_press[2];
@@ -149,6 +153,8 @@ static void exited(void *user) {
     (void)user;
     atomic_fetch_add(&input_generation, 1);
     atomic_store(&abort_microphone, true);
+    media_return_grid = false;
+    xz_music_release();
     if (home_available) {
         // The menu was opened from the companion home: return to it and keep
         // the worker (and its input generation) alive.
@@ -397,10 +403,58 @@ static void button(const play_event_t *event) {
             platform_lvgl_unlock();
             return;
         }
+        if (ui_home_media_active()) {
+            unsigned media_index = 0;
+            ui_home_action_t media = ui_home_media_key(key, &media_index);
+            if (media == UI_HOME_MEDIA_PLAY_RADIO || media == UI_HOME_MEDIA_PLAY_MUSIC) {
+                ui_home_media_close();
+                bool requested = media == UI_HOME_MEDIA_PLAY_RADIO
+                    ? xiaozhi_radio_request(media_index)
+                    : xiaozhi_music_request(media_index);
+                if (!requested) xz_music_release();
+                platform_lvgl_unlock();
+                if (requested) {
+                    // The request is queued in xiaozhi; the normal launch path
+                    // starts one voice worker that skips the cloud session.
+                    media_return_grid = true;
+                    if (!post(EVENT_SELECT, UI_PLAY_XIAOZHI, 0)) {
+                        media_return_grid = false;
+                        xiaozhi_media_cancel();
+                        xz_music_release();
+                    }
+                }
+                return;
+            }
+            if (media == UI_HOME_MEDIA_RETRY) {
+                xz_music_load();
+            } else if (media == UI_HOME_MEDIA_EXIT) {
+                ui_home_media_close();
+                xz_music_release();
+                ui_home_show_grid();
+            }
+            platform_lvgl_unlock();
+            return;
+        }
         ui_home_action_t home_action = ui_home_key(key);
         if (home_action == UI_HOME_XIAOZHI) {
+            media_return_grid = false;
+            xiaozhi_media_cancel();
             platform_lvgl_unlock();
             post(EVENT_SELECT, UI_PLAY_XIAOZHI, 0);
+            return;
+        }
+        if (home_action == UI_HOME_RADIO) {
+            ui_home_radio_open(xz_radio_preset_names(), xz_radio_preset_count());
+            platform_lvgl_unlock();
+            return;
+        }
+        if (home_action == UI_HOME_MUSIC) {
+            ui_home_music_open();
+            media_state_t state = xz_music_state();
+            if (state == MEDIA_STATE_IDLE) state = MEDIA_STATE_LOADING;
+            ui_home_music_update(state, xz_music_titles(), xz_music_count());
+            xz_music_load();
+            platform_lvgl_unlock();
             return;
         }
         if (home_action == UI_HOME_PLAYS) {
@@ -621,6 +675,11 @@ static void refresh(uint64_t now) {
         // The home owns no worker-driven animation; refresh the network badge
         // and free/apply any vocabulary result that raced with closing.
         vocab_drain_events();
+        if (ui_home_music_active()) {
+            media_state_t state = xz_music_state();
+            if (state == MEDIA_STATE_IDLE) state = MEDIA_STATE_LOADING;
+            ui_home_music_update(state, xz_music_titles(), xz_music_count());
+        }
         ui_home_set_network(xiaozhi_wifi_online());
         platform_lvgl_unlock();
         return;
@@ -716,9 +775,13 @@ static void worker(void *arg) {
                 if (ui_vocab_is_active()) { ui_vocab_close(); xz_vocab_cancel(); }
                 if (ui_card_is_active()) ui_card_close();
                 ui_xiaozhi_close();
+                xz_music_release(); // the music list is only needed while playing
                 if (back_home) {
                     atomic_store(&active, PLAY_HOME);
-                    ui_home_show();
+                    if (media_return_grid) {
+                        media_return_grid = false;
+                        ui_home_show_grid();
+                    } else ui_home_show();
                 } else child_exited(NULL);
             }
             xz_leaving = false;

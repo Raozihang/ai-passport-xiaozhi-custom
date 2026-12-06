@@ -53,6 +53,13 @@ static const char *const mood_toast[3] = {"小智 · 待机", "小智 · 聆听"
 static struct {
     lv_obj_t *screen, *grid;          // heart page, grid page
     lv_obj_t *char_canvas, *grid_canvas;
+    // City-radio / my-music list page. One shared screen, built on first open;
+    // the app supplies the catalog and pumps the playlist state.
+    lv_obj_t *media, *media_canvas, *media_title, *media_footer;
+    const char *const *media_items;
+    unsigned media_count, media_selection, media_top, media_kind;
+    media_state_t media_state;
+    bool media_shown;
     lv_obj_t *time_lbl, *net_icon, *net_lbl;
     lv_obj_t *name_lbl, *bubble_lbl;
     lv_obj_t *art_eye_open, *art_eye_soft, *art_glint;
@@ -212,6 +219,226 @@ static void grid_draw(lv_event_t *event) {
     }
 }
 
+// Left-aligned single-line text, shortened at a UTF-8 boundary until it fits.
+static void text_clipped(lv_layer_t *layer, const char *txt, const lv_font_t *font,
+                         uint32_t color, int x, int y, int w, int h) {
+    char buf[80];
+    size_t len = strlen(txt);
+    if (len >= sizeof buf) len = sizeof buf - 1;
+    memcpy(buf, txt, len);
+    buf[len] = 0;
+    lv_point_t size = {0, 0};
+    for (;;) {
+        lv_text_get_size(&size, buf, font, 0, 0, 1000, LV_TEXT_FLAG_NONE);
+        if (size.x <= w || !len) break;
+        while (len && ((unsigned char)buf[len - 1] & 0xC0) == 0x80) len--;
+        if (len) len--;
+        buf[len] = 0;
+    }
+    lv_area_t a = {x, y + (h - size.y) / 2, x + size.x - 1, y + (h + size.y) / 2 - 1};
+    lv_draw_label_dsc_t d;
+    lv_draw_label_dsc_init(&d);
+    d.text = buf;
+    d.font = font;
+    d.color = lv_color_hex(color);
+    d.text_size = size;
+    lv_draw_label(layer, &d, &a);
+}
+
+// ---------------------------------------------------------- radio/music list
+enum { MEDIA_RADIO = 0, MEDIA_MUSIC = 1 };
+enum { MEDIA_ROWS = 6, MEDIA_ROW_H = 32 };
+
+static void media_apply(void) {
+    if (!H.media_title || !H.media_footer) return;
+    char title[32], footer[48];
+    if (H.media_kind == MEDIA_RADIO) {
+        snprintf(title, sizeof title, "内置电台");
+        unsigned pages = (H.media_count + MEDIA_ROWS - 1) / MEDIA_ROWS;
+        unsigned page = H.media_count ? H.media_selection / MEDIA_ROWS + 1u : 1u;
+        if (!pages) pages = 1;
+        if (H.media_count)
+            snprintf(footer, sizeof footer, "第 %u/%u 页  长按·返回", page, pages);
+        else
+            snprintf(footer, sizeof footer, "长按·返回");
+    } else if (H.media_state == MEDIA_STATE_READY) {
+        snprintf(title, sizeof title, "我的音乐（%u 首）", H.media_count);
+        snprintf(footer, sizeof footer, "确定·播放  长按·返回");
+    } else {
+        snprintf(title, sizeof title, "我的音乐");
+        snprintf(footer, sizeof footer, "长按·返回");
+    }
+    lv_label_set_text(H.media_title, title);
+    lv_label_set_text(H.media_footer, footer);
+    if (H.media_canvas) lv_obj_invalidate(H.media_canvas);
+}
+
+static void media_center_line(lv_layer_t *layer, const char *txt, const lv_font_t *font,
+                              uint32_t color, int y, int h) {
+    text_centered(layer, txt, font, color, 16, y, 208, h);
+}
+
+static void media_draw(lv_event_t *event) {
+    lv_layer_t *layer = lv_event_get_layer(event);
+    lv_obj_t *object = lv_event_get_target_obj(event);
+    lv_area_t coords;
+    lv_obj_get_coords(object, &coords);
+    int bx = coords.x1, by = coords.y1;
+    card_rr(layer, bx + 8, by + 48, 224, 236, 18, SKIN_CARD, LV_OPA_90);
+    bool music = H.media_kind == MEDIA_MUSIC;
+    if (music && H.media_state != MEDIA_STATE_READY) {
+        // Empty/loading/error states share the same card; only the copy differs.
+        rr_border(layer, bx + 88, by + 104, 64, 64, 32, SKIN_LAV_SOFT, LV_OPA_COVER,
+                  SKIN_LAV_DEEP, 1);
+        text_centered(layer, LV_SYMBOL_VOLUME_MAX, SKIN_FONT_ICON, SKIN_LAV_DEEP,
+                      bx + 88, by + 104, 64, 64);
+        switch (H.media_state) {
+        case MEDIA_STATE_LOADING:
+            media_center_line(layer, "正在加载…", SKIN_FONT_BODY, SKIN_MUTED, 184, 24);
+            break;
+        case MEDIA_STATE_EMPTY:
+            media_center_line(layer, "服务器还没有歌曲", SKIN_FONT_BODY, SKIN_MUTED, 184, 24);
+            break;
+        case MEDIA_STATE_NET_ERROR:
+            media_center_line(layer, "网络不可用", SKIN_FONT_BODY, SKIN_MUTED, 180, 24);
+            media_center_line(layer, "按确定重试", SKIN_FONT_CAPTION, SKIN_DIM, 210, 20);
+            break;
+        default:
+            media_center_line(layer, "服务器返回异常", SKIN_FONT_BODY, SKIN_MUTED, 180, 24);
+            media_center_line(layer, "按确定重试", SKIN_FONT_CAPTION, SKIN_DIM, 210, 20);
+            break;
+        }
+        return;
+    }
+    if (!H.media_count) {
+        rr_border(layer, bx + 88, by + 104, 64, 64, 32, SKIN_BLUE_SOFT, LV_OPA_COVER,
+                  SKIN_BLUE_DEEP, 1);
+        text_centered(layer, LV_SYMBOL_BARS, SKIN_FONT_ICON, SKIN_BLUE_DEEP, bx + 88,
+                      by + 104, 64, 64);
+        media_center_line(layer, "还没有电台", SKIN_FONT_BODY, SKIN_MUTED, 184, 24);
+        return;
+    }
+    for (unsigned row = 0; row < MEDIA_ROWS; row++) {
+        unsigned index = H.media_top + row;
+        if (index >= H.media_count) break;
+        int ry = by + 58 + (int)row * MEDIA_ROW_H;
+        bool focused = index == H.media_selection;
+        if (focused)
+            rr_border(layer, bx + 14, ry, 212, MEDIA_ROW_H - 4, 10, SKIN_PINK_SOFT,
+                      LV_OPA_COVER, SKIN_PINK_DEEP, 2);
+        // Same icon-chip language as the app grid, tinted by module.
+        uint32_t chip = music ? SKIN_LAV_SOFT : SKIN_BLUE_SOFT;
+        uint32_t deep = music ? SKIN_LAV_DEEP : SKIN_BLUE_DEEP;
+        rr_border(layer, bx + 20, ry + 2, 26, MEDIA_ROW_H - 8, 8, chip, LV_OPA_COVER,
+                  focused ? SKIN_PINK_DEEP : deep, 1);
+        text_centered(layer, music ? LV_SYMBOL_VOLUME_MAX : LV_SYMBOL_BARS, SKIN_FONT_ICON,
+                      deep, bx + 20, ry + 2, 26, MEDIA_ROW_H - 8);
+        text_clipped(layer, H.media_items[index], SKIN_FONT_CAPTION,
+                     focused ? SKIN_PINK_DEEP : SKIN_INK, bx + 54, ry + 2, 166,
+                     MEDIA_ROW_H - 8);
+    }
+}
+
+static bool media_ensure(void) {
+    if (H.media) return true;
+    H.media = ui_skin_screen();
+    if (!H.media) return false;
+    H.media_canvas = lv_obj_create(H.media);
+    lv_obj_remove_style_all(H.media_canvas);
+    lv_obj_set_pos(H.media_canvas, 0, 0);
+    lv_obj_set_size(H.media_canvas, 240, 320);
+    lv_obj_remove_flag(H.media_canvas, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(H.media_canvas, media_draw, LV_EVENT_DRAW_MAIN, NULL);
+    H.media_title = ui_skin_text(H.media, "", 18, 12, 204, SKIN_FONT_TITLE, SKIN_INK);
+    H.media_footer = ui_skin_text(H.media, "", 10, 300, 220, SKIN_FONT_CAPTION, SKIN_DIM);
+    return true;
+}
+
+static void media_move(int delta) {
+    if (!H.media_count) return;
+    H.media_selection = (unsigned)(((int)H.media_selection + delta + (int)H.media_count) %
+                                   (int)H.media_count);
+    if (H.media_selection < H.media_top) H.media_top = H.media_selection;
+    else if (H.media_selection >= H.media_top + MEDIA_ROWS)
+        H.media_top = H.media_selection - MEDIA_ROWS + 1;
+    media_apply();
+}
+
+static void media_show(void) {
+    H.media_shown = true;
+    lv_screen_load(H.media);
+    media_apply();
+}
+
+void ui_home_radio_open(const char *const *names, unsigned count) {
+    if (!H.active || !names || !count || !media_ensure()) return;
+    H.media_kind = MEDIA_RADIO;
+    H.media_items = names;
+    H.media_count = count;
+    H.media_selection = H.media_top = 0;
+    media_show();
+}
+
+void ui_home_music_open(void) {
+    if (!H.active || !media_ensure()) return;
+    H.media_kind = MEDIA_MUSIC;
+    H.media_items = NULL;
+    H.media_count = 0;
+    H.media_selection = H.media_top = 0;
+    H.media_state = MEDIA_STATE_LOADING;
+    media_show();
+}
+
+void ui_home_music_update(media_state_t state, const char *const *titles, unsigned count) {
+    if (!H.media || H.media_kind != MEDIA_MUSIC) return;
+    unsigned items = state == MEDIA_STATE_READY ? count : 0;
+    bool changed = state != H.media_state || items != H.media_count;
+    H.media_state = state;
+    H.media_items = items ? titles : NULL;
+    H.media_count = items;
+    if (H.media_selection >= items) H.media_selection = H.media_top = 0;
+    if (changed && H.media_shown) media_apply();
+}
+
+bool ui_home_media_active(void) { return H.active && H.media && H.media_shown; }
+
+bool ui_home_music_active(void) {
+    return ui_home_media_active() && H.media_kind == MEDIA_MUSIC;
+}
+
+ui_home_action_t ui_home_media_key(ui_play_key_t key, unsigned *index) {
+    if (!ui_home_media_active()) return UI_HOME_NONE;
+    bool ready = H.media_kind == MEDIA_RADIO || H.media_state == MEDIA_STATE_READY;
+    switch (key) {
+    case UI_PLAY_UP:
+        if (ready) media_move(-1);
+        return UI_HOME_NONE;
+    case UI_PLAY_DOWN:
+        if (ready) media_move(1);
+        return UI_HOME_NONE;
+    case UI_PLAY_OK:
+        if (ready && H.media_count) {
+            if (index) *index = H.media_selection;
+            return H.media_kind == MEDIA_RADIO ? UI_HOME_MEDIA_PLAY_RADIO
+                                               : UI_HOME_MEDIA_PLAY_MUSIC;
+        }
+        if (H.media_kind == MEDIA_MUSIC &&
+            (H.media_state == MEDIA_STATE_NET_ERROR || H.media_state == MEDIA_STATE_HTTP_ERROR))
+            return UI_HOME_MEDIA_RETRY;
+        return UI_HOME_NONE;
+    case UI_PLAY_BACK:
+        return UI_HOME_MEDIA_EXIT;
+    default:
+        return UI_HOME_NONE;
+    }
+}
+
+void ui_home_media_close(void) {
+    if (!H.media || !H.media_shown) return;
+    H.media_shown = false;
+    if (H.grid) lv_screen_load(H.grid);
+}
+
 // ------------------------------------------------------------- animations
 static void anim_x(void *var, int32_t value) {
     lv_obj_set_x((lv_obj_t *)var, value);
@@ -340,6 +567,8 @@ static ui_home_action_t activate(void) {
     case ITEM_XIAOZHI: return UI_HOME_XIAOZHI;
     case ITEM_CARD: return UI_HOME_CARD;
     case ITEM_VOCAB: return UI_HOME_VOCAB;
+    case ITEM_RADIO: return UI_HOME_RADIO;
+    case ITEM_MUSIC: return UI_HOME_MUSIC;
     case ITEM_SETTINGS: info_open(false); return UI_HOME_NONE;
     case ITEM_ABOUT: info_open(true); return UI_HOME_NONE;
     default: {
@@ -456,13 +685,26 @@ bool ui_home_open(void) {
 void ui_home_show(void) {
     if (!H.screen) return;
     if (H.page) info_close();
+    H.media_shown = false;
     show_page(PAGE_HEART);
+}
+
+void ui_home_show_grid(void) {
+    if (!H.grid) return;
+    H.media_shown = false;
+    H.shown_page = PAGE_GRID;
+    lv_screen_load(H.grid);
+    if (H.grid_canvas) {
+        lv_obj_set_x(H.grid_canvas, 0);
+        lv_obj_invalidate(H.grid_canvas);
+    }
 }
 
 bool ui_home_is_active(void) {
     if (!H.active) return false;
     lv_obj_t *active_screen = lv_screen_active();
-    return active_screen == H.screen || active_screen == H.grid;
+    return active_screen == H.screen || active_screen == H.grid ||
+           (H.media && active_screen == H.media);
 }
 
 void ui_home_set_battery(int percent, int level) {
@@ -485,6 +727,7 @@ void ui_home_close(void) {
     if (!s_blank) s_blank = lv_obj_create(NULL);
     if (s_blank) lv_screen_load(s_blank);
     if (H.toast) lv_obj_delete(H.toast);
+    if (H.media) lv_obj_delete(H.media);
     if (H.grid) lv_obj_delete(H.grid);
     if (H.screen) lv_obj_delete(H.screen);
     memset(&H, 0, sizeof H);
@@ -494,9 +737,12 @@ unsigned ui_home_object_count(void) {
     unsigned count = 0;
     if (H.screen) count += lv_obj_get_child_count(H.screen) + 1;
     if (H.grid) count += lv_obj_get_child_count(H.grid) + 1;
+    if (H.media) count += lv_obj_get_child_count(H.media) + 1;
     return count;
 }
 
 unsigned ui_home_selection(void) { return H.selection; }
 unsigned ui_home_mood(void) { return H.mood; }
 unsigned ui_home_page(void) { return H.shown_page; }
+unsigned ui_home_media_selection(void) { return H.media_selection; }
+unsigned ui_home_media_state(void) { return (unsigned)H.media_state; }

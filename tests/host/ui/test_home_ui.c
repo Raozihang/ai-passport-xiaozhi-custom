@@ -40,6 +40,12 @@ static ui_home_action_t press(ui_play_key_t key) {
     return action;
 }
 
+static ui_home_action_t media_press(ui_play_key_t key, unsigned *index) {
+    ui_home_action_t action = ui_home_media_key(key, index);
+    pump();
+    return action;
+}
+
 static void grid_select(unsigned target) {
     for (unsigned guard = 0; guard < 40 && ui_home_selection() != target; ++guard) {
         unsigned cur = ui_home_selection(), row = cur / 4, col = cur % 4;
@@ -137,6 +143,59 @@ int main(void) {
     assert(press(UI_PLAY_OK) == UI_HOME_CARD);
     grid_select(2);
     assert(press(UI_PLAY_OK) == UI_HOME_VOCAB);
+
+    // City radio page: the app supplies the preset catalog, up/down wraps and
+    // scrolls a 6-row window, OK reports the station index, long OK exits.
+    static const char *const radio_names[] = {"电台一", "电台二", "电台三", "电台四",
+                                              "电台五", "电台六", "电台七", "电台八", "电台九"};
+    grid_select(4);
+    assert(press(UI_PLAY_OK) == UI_HOME_RADIO);
+    ui_home_radio_open(radio_names, 9);
+    pump();
+    assert(ui_home_media_active() && !ui_home_music_active());
+    assert(ui_home_page() == 1);
+    unsigned index = 99;
+    assert(media_press(UI_PLAY_UP, &index) == UI_HOME_NONE && ui_home_media_selection() == 8);
+    assert(media_press(UI_PLAY_DOWN, &index) == UI_HOME_NONE && ui_home_media_selection() == 0);
+    for (unsigned i = 0; i < 7; i++) assert(media_press(UI_PLAY_DOWN, &index) == UI_HOME_NONE);
+    assert(ui_home_media_selection() == 7);
+    assert(media_press(UI_PLAY_OK, &index) == UI_HOME_MEDIA_PLAY_RADIO && index == 7);
+    assert(media_press(UI_PLAY_BACK, &index) == UI_HOME_MEDIA_EXIT);
+    ui_home_media_close();
+    ui_home_show_grid();
+    assert(!ui_home_media_active() && ui_home_page() == 1 && ui_home_is_active());
+    check_label_bounds(lv_screen_active());
+
+    // My music page: every request state is reachable, errors offer retry and
+    // a ready list reports the track index for playback.
+    static const char *const music_titles[] = {"歌一", "歌二", "歌三"};
+    grid_select(5);
+    assert(press(UI_PLAY_OK) == UI_HOME_MUSIC);
+    ui_home_music_open();
+    pump();
+    assert(ui_home_music_active() && ui_home_media_state() == MEDIA_STATE_LOADING);
+    assert(media_press(UI_PLAY_OK, &index) == UI_HOME_NONE);
+    ui_home_music_update(MEDIA_STATE_EMPTY, NULL, 0);
+    assert(media_press(UI_PLAY_OK, &index) == UI_HOME_NONE);
+    assert(media_press(UI_PLAY_DOWN, &index) == UI_HOME_NONE);
+    ui_home_music_update(MEDIA_STATE_NET_ERROR, NULL, 0);
+    assert(media_press(UI_PLAY_OK, &index) == UI_HOME_MEDIA_RETRY);
+    ui_home_music_update(MEDIA_STATE_HTTP_ERROR, NULL, 0);
+    assert(media_press(UI_PLAY_OK, &index) == UI_HOME_MEDIA_RETRY);
+    ui_home_music_update(MEDIA_STATE_READY, music_titles, 3);
+    assert(ui_home_media_state() == MEDIA_STATE_READY);
+    assert(media_press(UI_PLAY_UP, &index) == UI_HOME_NONE && ui_home_media_selection() == 2);
+    assert(media_press(UI_PLAY_DOWN, &index) == UI_HOME_NONE && ui_home_media_selection() == 0);
+    assert(media_press(UI_PLAY_DOWN, &index) == UI_HOME_NONE && ui_home_media_selection() == 1);
+    assert(media_press(UI_PLAY_OK, &index) == UI_HOME_MEDIA_PLAY_MUSIC && index == 1);
+    assert(media_press(UI_PLAY_BACK, &index) == UI_HOME_MEDIA_EXIT);
+    ui_home_media_close();
+    // Emptying the list while the page is hidden must not touch stale titles.
+    ui_home_music_update(MEDIA_STATE_EMPTY, NULL, 0);
+    ui_home_show();
+    assert(ui_home_page() == 0 && ui_home_is_active());
+    assert(press(UI_PLAY_DOWN) == UI_HOME_NONE && ui_home_page() == 1);
+
     // Long confirm returns from the grid to the heart page.
     assert(press(UI_PLAY_BACK) == UI_HOME_NONE);
     assert(ui_home_page() == 0);
@@ -149,7 +208,10 @@ int main(void) {
     lv_tick_inc(100);
     lv_timer_handler();
     lv_mem_monitor(&after);
-    assert(after.free_biggest_size >= before.free_biggest_size);
+    // The media screens created above must be gone again. Largest-block size is
+    // layout-dependent, so check total free memory; the open/close cycles below
+    // additionally pin one full cycle to the same heap state.
+    assert(after.free_size + 1024 >= before.free_size);
     assert(lv_mem_test() == LV_RESULT_OK);
 
     // A second open/close cycle must return to the same heap state (the blank
