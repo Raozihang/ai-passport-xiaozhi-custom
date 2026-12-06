@@ -9,8 +9,17 @@ typedef enum { UI_XZ_NONE, UI_XZ_TALK, UI_XZ_RETRY, UI_XZ_WIFI, UI_XZ_EXIT, UI_X
                UI_XZ_BEGIN_SETUP, UI_XZ_BRIGHTNESS_PREVIEW, UI_XZ_BRIGHTNESS_CANCEL,
                UI_XZ_BRIGHTNESS, UI_XZ_SLEEP, UI_XZ_RADIO_PREV, UI_XZ_RADIO_NEXT,
                UI_XZ_RESTART_DEVICE, UI_XZ_CHECK_INSTALLER, UI_XZ_ENTER_INSTALLER, UI_XZ_UPDATE, UI_XZ_UPDATE_BACK, UI_XZ_CANCEL_SETUP,
-               UI_XZ_CARD, UI_XZ_VOCAB } ui_xz_action_t;
+               UI_XZ_CARD, UI_XZ_VOCAB,
+               // Root-page exits: home = the standby XiaoZhi page, grid = home
+               // with the application grid on top.
+               UI_XZ_HOME, UI_XZ_GRID } ui_xz_action_t;
 void ui_xiaozhi_open(const xz_view_t *view,const companion_portrait_t *portrait);
+// Open the XiaoZhi page as the home page (synthetic standby view).
+void ui_xiaozhi_open_home(const companion_portrait_t *portrait);
+// Re-show the page as the standby home after a conversation or a child page.
+void ui_xiaozhi_show_home(void);
+// Load the existing page again (grid/long-back returns to it).
+void ui_xiaozhi_focus(void);
 void ui_xiaozhi_update(const xz_view_t *view,const companion_portrait_t *portrait);
 ui_xz_action_t ui_xiaozhi_key(ui_play_key_t key,unsigned *avatar);
 void ui_xiaozhi_setting_result(bool saved);

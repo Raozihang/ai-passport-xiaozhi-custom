@@ -52,6 +52,10 @@ static unsigned connect_open_generation;
 // temporarily disables transport without turning the use-selection page on.
 static bool clicker_enabled, clicker_sleep_paused;
 static bool xz_confirm_armed, home_confirm_armed;
+// The OK long press leaves XiaoZhi for the home layer: 0 = none, else the
+// ui_xiaozhi action that requested it (UI_XZ_HOME: standby home, UI_XZ_GRID:
+// home with the application grid). The home page itself stays allocated.
+static int xz_home_return;
 // Set once the companion home page exists. Child pages that were entered from
 // it return there instead of ending the plays lifetime.
 static bool home_available;
@@ -169,6 +173,7 @@ static void exited(void *user) {
         atomic_store(&active, PLAY_HOME);
         play_origin = PLAY_HOME;
         ui_home_show();
+        ui_xiaozhi_show_home();
         return;
     }
     atomic_store(&active, PLAY_CLOSED);
@@ -274,6 +279,7 @@ static bool launch(int play) {
         if (play_origin == PLAY_HOME && home_available) {
             atomic_store(&active, PLAY_HOME);
             ui_home_show();
+            ui_xiaozhi_show_home();
         } else {
             ui_plays_menu();
         }
@@ -284,6 +290,7 @@ static bool launch(int play) {
     atomic_fetch_add(&input_generation, 1);
     if (play == UI_PLAY_XIAOZHI) {
         xz_confirm_armed = false;
+        xz_home_return = 0;
         xz_update_next = false;
         xz_restart = true; xz_setup = resume_setup_after_sleep; xz_leaving = xz_exit_fault_shown = false;
         resume_setup_after_sleep = false;
@@ -469,7 +476,24 @@ static void button(const play_event_t *event) {
             platform_lvgl_unlock();
             return;
         }
+        if (ui_home_page() == 0) {
+            // The standby XiaoZhi page is the home page: DOWN opens the app
+            // grid, OK starts the conversation on the same page.
+            if (key == UI_PLAY_DOWN) ui_home_show_grid();
+            else if (key == UI_PLAY_OK) {
+                media_return_grid = false;
+                xiaozhi_media_cancel();
+                platform_lvgl_unlock();
+                post(EVENT_SELECT, UI_PLAY_XIAOZHI, 0);
+                return;
+            }
+            platform_lvgl_unlock();
+            return;
+        }
         ui_home_action_t home_action = ui_home_key(key);
+        // UP / long OK on the first grid row returns to the home layer; the
+        // standby XiaoZhi page is what must be visible, not the old heart page.
+        if (ui_home_page() == 0) ui_xiaozhi_show_home();
         if (home_action == UI_HOME_XIAOZHI) {
             media_return_grid = false;
             xiaozhi_media_cancel();
@@ -562,7 +586,7 @@ static void button(const play_event_t *event) {
             xz_confirm_armed = true;
             return;
         } else if (index == 2 && xz_confirm_armed && (kind == HAL_BTN_LONG || kind == HAL_BTN_RELEASE)) {
-            key = kind == HAL_BTN_LONG ? UI_PLAY_BACK : UI_PLAY_OK;
+            key = kind == HAL_BTN_LONG ? UI_PLAY_OK_HOLD : UI_PLAY_OK;
             xz_confirm_armed = false;
         } else return;
         if (!platform_lvgl_lock(300)) return;
@@ -633,7 +657,14 @@ static void button(const play_event_t *event) {
             ui_xiaozhi_update(&view, companion_avatar(view.avatar));
         }
         platform_lvgl_unlock();
-        if (XZ_INSTALLER_ENTRY_ENABLED && action == UI_XZ_CHECK_INSTALLER) {
+        if (action == UI_XZ_HOME || action == UI_XZ_GRID) {
+            // Unified back from the root conversation page: stop the voice stack
+            // and hand the same page back as the standby home (or home + grid).
+            xz_update_next = false; xiaozhi_stop(); xz_restart = false;
+            xz_leaving = false; resume_setup_after_sleep = false;
+            xz_home_return = action;
+        }
+        else if (XZ_INSTALLER_ENTRY_ENABLED && action == UI_XZ_CHECK_INSTALLER) {
             installer_status = C.restart_device && C.installer_status
                 ? C.installer_status(C.user) : XZ_INSTALLER_RETRY;
         } else if (action == UI_XZ_RESTART_DEVICE ||
@@ -875,7 +906,7 @@ static void worker(void *arg) {
         sync_clicker_owner();
         if (xz_leaving && xiaozhi_stopped() && platform_lvgl_lock(100)) {
             xz_view_t view; xiaozhi_snapshot(&view);
-            bool back_home = home_available && play_origin == PLAY_HOME;
+            bool back_home = home_available;
             if (C.voice_home && !back_home) {
                 // A bounded serial check must stop its microphone, but must
                 // never reveal the legacy selector/profile in this edition.
@@ -889,19 +920,37 @@ static void worker(void *arg) {
                 ui_xiaozhi_update(&view, companion_avatar(view.avatar));
             } else {
                 // The card/vocabulary overlay sits above the XiaoZhi screen;
-                // drop it before ui_xiaozhi_close() deletes that screen under it.
+                // drop it before the page is destroyed or reused as home.
                 if (ui_vocab_is_active()) { ui_vocab_close(); xz_vocab_cancel(); }
                 if (ui_card_is_active()) ui_card_close();
-                ui_xiaozhi_close();
                 xz_music_release(); // the music list is only needed while playing
                 if (back_home) {
+                    // The XiaoZhi page is the home page: keep it and show the
+                    // standby layer again instead of deleting the screen.
+                    xz_home_return = 0;
                     atomic_store(&active, PLAY_HOME);
                     if (media_return_grid) {
                         media_return_grid = false;
                         ui_home_show_grid();
-                    } else ui_home_show();
-                } else child_exited(NULL);
+                    } else ui_xiaozhi_show_home();
+                } else {
+                    ui_xiaozhi_close();
+                    child_exited(NULL);
+                }
             }
+            xz_leaving = false;
+            platform_lvgl_unlock();
+        }
+        if (xz_home_return && xiaozhi_stopped() && platform_lvgl_lock(100)) {
+            int target = xz_home_return; xz_home_return = 0;
+            if (ui_vocab_is_active()) { ui_vocab_close(); xz_vocab_cancel(); }
+            if (ui_card_is_active()) ui_card_close();
+            xz_music_release();
+            atomic_store(&active, PLAY_HOME);
+            play_origin = PLAY_HOME;
+            ui_home_show();
+            ui_xiaozhi_show_home();
+            if (target == UI_XZ_GRID) ui_home_show_grid();
             xz_leaving = false;
             platform_lvgl_unlock();
         }
@@ -1083,6 +1132,10 @@ bool app_plays_open_home(int best) {
     best_score = best;
     atomic_fetch_add(&input_generation, 1);
     if (!ui_home_open()) return false;
+    // The XiaoZhi standby page is the home page; the soft-skin grid is opened
+    // from it by DOWN and the conversation starts on it in place.
+    ui_xiaozhi_open_home(companion_avatar(0));
+    xz_home_return = 0;
     home_available = true;
     play_origin = PLAY_HOME;
     atomic_store(&active, PLAY_HOME);
