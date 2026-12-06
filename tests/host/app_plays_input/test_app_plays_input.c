@@ -274,6 +274,18 @@ void ui_game_open(ui_game_exit_cb_t exit, void *user) { (void)exit; (void)user; 
 void ui_game_set_result_cb(ui_game_result_cb_t cb, void *user) { (void)cb; (void)user; }
 void ui_game_key(ui_game_key_t key) { (void)key; }
 void ui_game_pause_for_sleep(void) {}
+// 2048 / 贪吃蛇页面边界替身:这里只验证 worker 的打开参数与按键语义路由。
+static unsigned games_opened, game_keys, games_sleep_pauses;
+static ui_games_id_t opened_game;
+static unsigned opened_best;
+static ui_games_key_t last_game_key;
+void ui_games_set_result_cb(ui_games_result_cb_t cb, void *user) { (void)cb; (void)user; }
+void ui_games_open(ui_games_id_t game, unsigned best, ui_games_exit_cb_t exit, void *user) {
+    assert(lock_depth()); (void)exit; (void)user;
+    ++games_opened; opened_game = game; opened_best = best;
+}
+void ui_games_key(ui_games_key_t key) { ++game_keys; last_game_key = key; }
+void ui_games_pause_for_sleep(void) { ++games_sleep_pauses; }
 static void home(void *user) { (void)user; home_exits++; }
 static void pump(void) { if (!setjmp(idle)) worker_task(NULL); }
 static void steps(unsigned count) { empty_steps = count; pump(); }
@@ -670,6 +682,43 @@ static void idle_worker_wakes_on_events(void) {
     exited(NULL); assert(!app_plays_prepare_sleep()); steps(1);
     assert(play_sleep_frozen(&sleep_gate)); // Coarse idle still reaches READY.
     app_plays_cancel_sleep(); pump(); assert(!play_sleep_frozen(&sleep_gate));
+}
+static void mini_game_routing(void) {
+    reset_app(); child_exited(NULL); pump();
+    games_opened = game_keys = 0; opened_game = UI_GAMES_SNAKE;
+    assert(launch(UI_PLAY_SNAKE));
+    assert(games_opened == 1 && opened_game == UI_GAMES_SNAKE);
+    // 单击上/下只在 CLICK 到达时转发(PRESS/RELEASE 丢弃),双击 = 左/右。
+    key(fake_ms, 0, HAL_BTN_PRESS); assert(game_keys == 0);
+    key(fake_ms + 60, 0, HAL_BTN_RELEASE); assert(game_keys == 0);
+    key(fake_ms + 260, 0, HAL_BTN_CLICK);
+    assert(game_keys == 1 && last_game_key == UI_GAMES_KEY_UP);
+    key(fake_ms + 400, 0, HAL_BTN_PRESS); key(fake_ms + 60, 0, HAL_BTN_RELEASE);
+    key(fake_ms + 120, 0, HAL_BTN_PRESS); key(fake_ms + 170, 0, HAL_BTN_RELEASE);
+    key(fake_ms + 400, 0, HAL_BTN_DOUBLE);
+    assert(game_keys == 2 && last_game_key == UI_GAMES_KEY_LEFT);
+    key(fake_ms + 400, 1, HAL_BTN_PRESS); key(fake_ms + 60, 1, HAL_BTN_RELEASE);
+    key(fake_ms + 120, 1, HAL_BTN_PRESS); key(fake_ms + 170, 1, HAL_BTN_RELEASE);
+    key(fake_ms + 400, 1, HAL_BTN_DOUBLE);
+    assert(game_keys == 3 && last_game_key == UI_GAMES_KEY_RIGHT);
+    key(fake_ms + 400, 2, HAL_BTN_PRESS); key(fake_ms + 60, 2, HAL_BTN_RELEASE);
+    key(fake_ms + 260, 2, HAL_BTN_CLICK);
+    assert(last_game_key == UI_GAMES_KEY_OK);
+    // 长按确定 = 返回玩法菜单。
+    key(fake_ms + 400, 2, HAL_BTN_PRESS); key(fake_ms + 900, 2, HAL_BTN_LONG);
+    assert(last_game_key == UI_GAMES_KEY_BACK);
+    child_exited(NULL); pump();
+    assert(atomic_load(&active) == PLAY_MENU);
+    // 2048 复用同一套路由与页面打开参数。
+    reset_app(); child_exited(NULL); pump();
+    games_opened = 0;
+    assert(choose(UI_PLAY_2048, NULL)); pump();
+    assert(games_opened == 1 && opened_game == UI_GAMES_2048 && opened_best == 0);
+    // 深睡前冻结页面(worker 的 sleep 路径)。
+    games_sleep_pauses = 0;
+    assert(!app_plays_prepare_sleep()); steps(1);
+    assert(games_sleep_pauses == 1);
+    app_plays_cancel_sleep();
 }
 static void voice_exit_waits_for_radio_restore(void) {
     reset_app(); child_exited(NULL); pump(); assert(launch(UI_PLAY_XIAOZHI));
@@ -1161,6 +1210,7 @@ int main(int argc, char **argv) {
         {"connect_qr_identity_boundaries", connect_qr_identity_boundaries},
         {"connect_menu_qr_flow", connect_menu_qr_flow},
         {"answer_audio_and_acquire_generation", answer_audio_and_acquire_generation},
+        {"mini_game_routing", mini_game_routing},
     };
     for (unsigned i = 0; i < sizeof(tests) / sizeof(tests[0]); ++i) {
         if (argc > 1 && strcmp(argv[1], tests[i].name)) continue;

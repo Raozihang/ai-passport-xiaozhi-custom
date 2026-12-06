@@ -10,6 +10,7 @@
 #include "presentation/ui_plays.h"
 #include "presentation/ui_home.h"
 #include "presentation/ui_game.h"
+#include "presentation/ui_games.h"
 #include "presentation/ui_button_guide.h"
 #include "services/answer_picker.h"
 #include "services/answer_content.h"
@@ -225,7 +226,7 @@ static void mic_finish(uint64_t ended_ms) {
 }
 static bool launch(int play) {
     int from = atomic_load(&active);
-    if ((from != PLAY_MENU && from != PLAY_HOME) || play < 0 || play > UI_PLAY_CONNECT) return true;
+    if ((from != PLAY_MENU && from != PLAY_HOME) || play < 0 || play > UI_PLAY_2048) return true;
     play_origin = from;
     cancel_microphone();
     char sn[24] = {0}, key[HAL_IDENTITY_KEY_CAP] = {0};
@@ -268,6 +269,11 @@ static bool launch(int play) {
     } else if (play == UI_PLAY_DODGE) {
         ui_game_set_best(best_score);
         ui_game_open(child_exited, NULL);
+    } else if (play == UI_PLAY_SNAKE || play == UI_PLAY_2048) {
+        // 2048 与贪吃蛇共用同一套页面外壳和累计/最高分落盘通道。
+        int saved_best = atomic_load(&best_score);
+        ui_games_open(play == UI_PLAY_SNAKE ? UI_GAMES_SNAKE : UI_GAMES_2048,
+                      saved_best > 0 ? (unsigned)saved_best : 0, child_exited, NULL);
     } else if (play == UI_PLAY_CONNECT) {
         // An existing connection must not hide a QR explicitly opened by the
         // user. A new connection after entry returns home just like cold boot.
@@ -561,6 +567,20 @@ static void button(const play_event_t *event) {
         }
         return;
     }
+    // 三键不够四方向:单击上/下=上/下,双击上/下=左/右,确定/长按确定不变。
+    // 只记录待处理按键(线程安全),由游戏页自己的 LVGL 定时器消费。
+    if (mode == UI_PLAY_SNAKE || mode == UI_PLAY_2048) {
+        ui_games_key_t game_key;
+        if (index == 0 && kind == HAL_BTN_CLICK) game_key = UI_GAMES_KEY_UP;
+        else if (index == 1 && kind == HAL_BTN_CLICK) game_key = UI_GAMES_KEY_DOWN;
+        else if (index == 0 && kind == HAL_BTN_DOUBLE) game_key = UI_GAMES_KEY_LEFT;
+        else if (index == 1 && kind == HAL_BTN_DOUBLE) game_key = UI_GAMES_KEY_RIGHT;
+        else if (index == 2 && kind == HAL_BTN_CLICK) game_key = UI_GAMES_KEY_OK;
+        else if (index == 2 && kind == HAL_BTN_LONG) game_key = UI_GAMES_KEY_BACK;
+        else return;
+        ui_games_key(game_key);
+        return;
+    }
     bool back = index == 2 && kind == HAL_BTN_LONG;
     ui_play_key_t key;
     if (back) key = UI_PLAY_BACK;
@@ -590,7 +610,8 @@ static void ui_device_preferences(void) {
 }
 static void refresh(uint64_t now) {
     int mode = atomic_load(&active);
-    if (mode == PLAY_CLOSED || mode == PLAY_MENU || mode == UI_PLAY_DODGE) return;
+    if (mode == PLAY_CLOSED || mode == PLAY_MENU || mode == UI_PLAY_DODGE ||
+        mode == UI_PLAY_SNAKE || mode == UI_PLAY_2048) return;
     if (!platform_lvgl_lock(100)) return;
     mode = atomic_load(&active); // A child may have exited while this worker waited.
     // Apply vocabulary results even when the page is no longer visible, so a
@@ -795,6 +816,7 @@ static void worker(void *arg) {
             // Freeze the timer-driven game before draining its final result.
             if (!platform_lvgl_lock(100)) continue;
             ui_game_pause_for_sleep();
+            ui_games_pause_for_sleep();
             // A network page cannot survive deep sleep; close it before any
             // request result tries to touch deleted labels.
             if (ui_vocab_is_active()) { ui_vocab_close(); xz_vocab_cancel(); }
@@ -830,6 +852,7 @@ bool app_plays_init(const app_plays_config_t *config) {
         vQueueDelete(queue); queue = NULL; return false;
     }
     ui_game_set_result_cb(score_event, NULL);
+    ui_games_set_result_cb(score_event, NULL);
     ESP_LOGI(TAG, "玩法就绪");
     return true;
 }
