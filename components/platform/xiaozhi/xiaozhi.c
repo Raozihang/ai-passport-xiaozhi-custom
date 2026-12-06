@@ -270,6 +270,9 @@ static worker_mode_t take_mode(void) {
 bool xiaozhi_stopped(void) { return !atomic_load(&running); }
 bool xiaozhi_wifi_online(void) { return xz_wifi_online(); }
 int xiaozhi_wifi_rssi(void) { return xz_wifi_rssi(); }
+bool xiaozhi_wifi_connect_saved(atomic_bool *cancel) { return xz_wifi_connect_saved(cancel); }
+bool xiaozhi_wifi_saved_network(void) { return xz_wifi_saved_network(); }
+void xiaozhi_wifi_disconnect(void) { xz_wifi_close(); }
 bool xz_portal_accept_input(void) {
   return !atomic_load(&cancel) && (!config.portal_activity || config.portal_activity());
 }
@@ -992,7 +995,9 @@ static session_end_t run_session(bool *wifi_up, xz_quiet_t *quiet, unsigned *mis
                                  bool *codecs_checked) {
   xz_radio_unqueue();
   session_end_t outcome = SESSION_CLOSED;
-  bool warm = *wifi_up && xz_wifi_online();
+  // The background manager may already own a live station; the voice worker
+  // borrows it instead of reopening (that was the double-open/close race).
+  bool warm = xz_wifi_online();
   if (*wifi_up && !warm) { xz_wifi_close(); *wifi_up = false; }
   memset(&audio_timing, 0, sizeof audio_timing);
   bool audio_owned = false, codec_memory_owned = false, echo_owned = false;
@@ -1023,7 +1028,7 @@ static session_end_t run_session(bool *wifi_up, xz_quiet_t *quiet, unsigned *mis
   }
   if (xz_theme_pending_boot()) {
     xz_codec_memory_end(); // Theme installation needs the heap until reboot.
-    if (!*wifi_up && !xz_wifi_open(setup_requested,&cancel,status,working.hotspot,working.password)) goto finish;
+    if (!xz_wifi_online() && !xz_wifi_open(setup_requested,&cancel,status,working.hotspot,working.password)) goto finish;
     *wifi_up=true; warm=true; setup_requested=false; working.wifi_saved=true;
     status(XZ_CLOUD,"正在下载官方主题");
     if (xz_cloud_time_ready(&cancel,status) && xz_theme_download(&cancel)) {
@@ -1052,6 +1057,8 @@ static session_end_t run_session(bool *wifi_up, xz_quiet_t *quiet, unsigned *mis
     *wifi_up = true;
     setup_requested = false;
   } else {
+    // Adopt the app-layer link: later sessions keep the same recovery path.
+    *wifi_up = true;
     xz_wifi_idle_power(false);
   }
   ESP_LOGI(TAG, "wifi ready heap=%u largest=%u stack_free=%u",
@@ -1753,7 +1760,10 @@ static void run(void *arg) {
     if (mode != WORK_UPDATE) {
       setup_requested = mode == WORK_SETUP;
       if (mode == WORK_SETUP) {
-        if (wifi_up) { xz_wifi_close(); wifi_up = false; }
+        // Provisioning is exclusive: the app-layer manager is suspended here
+        // and the portal must start from a clean driver.
+        xz_wifi_close();
+        wifi_up = false;
         parked = false;
       }
       atomic_store(&requested_end, false);
@@ -1767,10 +1777,11 @@ static void run(void *arg) {
     }
     if (working.restart_required) xiaozhi_stop();
     mode = take_mode();
-    // An interrupted setup can leave a partial AP/STA even before DHCP.
-    if (!wifi_up && (mode == WORK_VOICE || mode == WORK_UPDATE || mode == WORK_SETUP)) xz_wifi_close();
   }
-  xz_wifi_close();
+  // A live connection (borrowed from the background manager or opened by the
+  // voice page) is handed back intact. Only a stale/partial driver is closed.
+  if (!xz_wifi_online()) xz_wifi_close();
+  else xz_wifi_idle_power(true); // Back on the home page: modem sleep is fine.
   finish_status();
   ESP_LOGI(TAG, "voice cleanup heap=%u stack_free=%u",
            (unsigned)esp_get_free_heap_size(),

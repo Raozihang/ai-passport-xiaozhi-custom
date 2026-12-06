@@ -1102,6 +1102,33 @@ bool xz_wifi_online(void) {
   return net_started && sta && esp_wifi_sta_get_ap_info(&record) == ESP_OK &&
          esp_netif_get_ip_info(sta, &info) == ESP_OK && info.ip.addr != 0;
 }
+// Background owner: the application layer calls this at boot and after leaving
+// exclusive modes. It never shows the welcome/provision page, so an empty
+// profile store returns false immediately and the home stays offline.
+static void background_status(xz_phase_t phase, const char *text) {
+  (void)phase;
+  (void)text;
+}
+bool xz_wifi_connect_saved(atomic_bool *cancel) {
+  if (xz_wifi_online()) return true;
+  // A canceled voice session can leave an AP portal or a started station
+  // behind; the single background owner always reopens from a clean driver.
+  xz_wifi_close();
+  if (!xz_wifi_open(false, cancel, background_status, NULL, NULL)) {
+    xz_wifi_close();
+    return false;
+  }
+  // No audio is streaming while the home page owns the link, so keep modem
+  // sleep enabled; the voice worker switches back to WIFI_PS_NONE when it
+  // borrows this connection.
+  xz_wifi_idle_power(true);
+  return true;
+}
+bool xz_wifi_saved_network(void) {
+  xz_wifi_profiles_t profiles;
+  load_wifi_profiles(&profiles);
+  return profiles.count != 0;
+}
 void xz_wifi_idle_power(bool idle) {
   if (net_started) (void)esp_wifi_set_ps(idle ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
 }
@@ -1166,12 +1193,14 @@ void xz_wifi_close(void) {
     wifi_inited = false;
   }
   if (ap) {
-    esp_netif_destroy_default_wifi(ap);
+    esp_netif_t *dead = ap;
     ap = NULL;
+    esp_netif_destroy_default_wifi(dead);
   }
   if (sta) {
-    esp_netif_destroy_default_wifi(sta);
+    esp_netif_t *dead = sta;
     sta = NULL;
+    esp_netif_destroy_default_wifi(dead);
   }
   if (credential_guard) {
     vSemaphoreDelete(credential_guard);

@@ -13,6 +13,11 @@ void xz_check_update_idle(atomic_bool *cancel);
 bool xz_update_available(void);
 bool xz_wifi_online(void);
 int xz_wifi_rssi(void);
+// Application-layer Wi-Fi manager (app_net.c) entry points. Background mode
+// connects saved profiles only: no welcome page and no provisioning portal.
+// It serializes itself with the voice worker through the caller's cancel flag.
+bool xz_wifi_connect_saved(atomic_bool *cancel);
+bool xz_wifi_saved_network(void);
 void xz_wifi_idle_power(bool idle);
 void xz_wifi_standby_reconnect(void);
 void xz_wifi_close(void);

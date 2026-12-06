@@ -5,6 +5,7 @@
 #include "platform/platform_clicker.h"
 // components/app/src/app.c —— 唯一知道"具体实现"的地方
 #include "app/app.h"
+#include "app/app_net.h"
 #include "platform/platform_factory.h"
 #include "platform/board_config.h"
 #include "services/ui_model.h"
@@ -2996,6 +2997,9 @@ void app_run(void) {
     // from the application grid. Factory boot has already returned above.
     if (!woke_from_deep_sleep) show_startup_brand();
     if (start_boot_home()) {
+        // Wi-Fi is owned by the application layer: the home page brings the
+        // saved network up in the background, before XiaoZhi is ever opened.
+        app_net_autostart();
         ESP_LOGI(TAG, "小智版启动：进入小智首页（对话/名片/背单词在应用网格内）");
         return;
     }

@@ -4,6 +4,7 @@
 #include "presentation/ui_vocab.h"
 #include "presentation/companion_resources.h"
 #include "app/app_plays.h"
+#include "app/app_net.h"
 #include "platform/board_config.h"
 #include "platform/platform_factory.h"
 #include "platform/platform_clicker.h"
@@ -872,6 +873,16 @@ static void worker(void *arg) {
             if (atomic_load(&active) == UI_PLAY_XIAOZHI) xz_leaving = true;
         }
         if (play_sleep_frozen(&sleep_gate)) { vTaskDelay(pdMS_TO_TICKS(25)); continue; }
+        // The app layer owns the Wi-Fi station. The voice worker (voice page,
+        // update check, provisioning) and the advertisement AP borrow the
+        // radio; every other page hands it back to the background manager,
+        // which keeps the saved network online.
+        int wifi_page = atomic_load(&active);
+        if (wifi_page == UI_PLAY_XIAOZHI || wifi_page == UI_PLAY_ADS ||
+            !xiaozhi_stopped() || play_sleep_blocked(&sleep_gate))
+            app_net_suspend();
+        else if (!xz_restart)
+            app_net_resume();
         sync_clicker_owner();
         if (xz_leaving && xiaozhi_stopped() && platform_lvgl_lock(100)) {
             xz_view_t view; xiaozhi_snapshot(&view);
@@ -927,6 +938,9 @@ static void worker(void *arg) {
         if (atomic_load(&active) == UI_PLAY_ADS) {
             if (ads_need_start && xiaozhi_stopped()) {
                 ads_need_start = false;
+                // The advertisement portal needs the radio exclusively.
+                app_net_suspend();
+                xiaozhi_wifi_disconnect();
                 ads_started = wifi_ads_start();
                 if (ads_started && platform_lvgl_lock(100)) {
                     ads_show_view();

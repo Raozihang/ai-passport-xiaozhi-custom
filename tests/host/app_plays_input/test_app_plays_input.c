@@ -322,6 +322,10 @@ unsigned xz_music_count(void) { return fake_music_state == MEDIA_STATE_READY ? 2
 const char *const *xz_music_titles(void) { return fake_music_titles; }
 bool xiaozhi_wifi_online(void) { return false; }
 int xiaozhi_wifi_rssi(void) { return -70; }
+void app_net_autostart(void) {}
+void app_net_suspend(void) {}
+void app_net_resume(void) {}
+void xiaozhi_wifi_disconnect(void) {}
 void ui_game_set_best(int best) { (void)best; }
 void ui_game_open(ui_game_exit_cb_t exit, void *user) { (void)exit; (void)user; }
 void ui_game_set_result_cb(ui_game_result_cb_t cb, void *user) { (void)cb; (void)user; }
