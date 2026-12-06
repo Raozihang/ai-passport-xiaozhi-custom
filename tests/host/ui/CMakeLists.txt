@@ -318,7 +318,8 @@ target_sources(test_wake_boot PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/platform_disp
 target_include_directories(test_wake_boot PRIVATE "${REPO}/components/platform/platform_esp32/include")
 
 add_executable(test_boot_ui test_boot_ui.c "${PRESENTATION}/src/ui_boot.c" "${PRESENTATION}/src/ui_xiaozhi.c" ${xz_sources})
-target_include_directories(test_boot_ui PRIVATE ${xz_includes} "${REPO}/components/platform/xiaozhi/include")
+target_include_directories(test_boot_ui PRIVATE ${xz_includes} "${REPO}/components/platform/xiaozhi/include"
+    "${PRESENTATION}/src")
 target_compile_options(test_boot_ui PRIVATE -UNDEBUG)
 target_link_libraries(test_boot_ui PRIVATE lvgl m ZLIB::ZLIB)
 add_test(NAME boot_animation COMMAND test_boot_ui)

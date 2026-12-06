@@ -1,49 +1,211 @@
 {
-  "animation": "self-drawn Nokia-style pixel art (two hands clasped, NOKIA wordmark, CONNECTING PEOPLE tagline); no third-party image source",
+  "animation": "Nokia-style colour-lite power-on, 240x320, 3.2 s, white background; real-footage hand masks (silhouette entrance), calibrated skin+shadow clasp, public-domain text wordmark",
+  "source": {
+    "hand_masks": {
+      "reference": "bilibili BV12Gx56DEbo, first 4 s (fan-made Nokia power-on remix)",
+      "frames": "f032 (t=1.07 s) for hand_l/hand_r, f048 (t=1.60 s) for clasp",
+      "licence": "NOT a free licence: personal-device homage only. Replace the hand masks before any public firmware distribution."
+    },
+    "logo_masks": {
+      "file": "File:Nokia Connecting People.svg",
+      "page": "https://commons.wikimedia.org/wiki/File:Nokia_Connecting_People.svg",
+      "licence": "Public domain (pure-text logo); Nokia is a trademark used for a non-commercial personal-device homage only."
+    },
+    "matting": "white matte: soft luminance threshold, morphological open/close, hole fill, largest component, interior alpha forced to 1, A4 alpha snap",
+    "trimming": "fully transparent rows of the preview sprites are trimmed; BOOT_*_DESIGN_* and BOOT_*_CROP_TOP in the generated include map the Flash mask back onto the preview design box, so the visible composition is unchanged while the transient A8 decode stays inside the 40 KiB LVGL pool",
+    "preview": "the source preview work tree (storyboard-color.png, preview.gif, report.md) is intentionally not committed"
+  },
   "masks": {
-    "arm_l": {
-      "size": [
-        96,
+    "hand_l": {
+      "source": "hand_l_base.a4",
+      "source_size": [
+        152,
+        131
+      ],
+      "source_pos": [
+        -2,
         34
       ],
-      "a4_bytes": 1632
-    },
-    "arm_r": {
-      "size": [
-        96,
-        34
+      "crop_top": 36,
+      "crop_bottom": 0,
+      "flash_size": [
+        152,
+        95
       ],
-      "a4_bytes": 1632
-    },
-    "grip": {
-      "size": [
-        78,
-        64
+      "flash_pos": [
+        -2,
+        70
       ],
-      "a4_bytes": 2496
+      "stride": 76,
+      "a4_bytes": 7220,
+      "source_a4_bytes": 9956,
+      "sha256": "e1b00bcc521591d032646b44e8d78b3a3c0db870447044a88802730ac82d42e3",
+      "source_sha256": "f983e8e48972e84b2f37fe487fc740d5b56e7627103e03e67f25a7b22b146b51"
+    },
+    "hand_r": {
+      "source": "hand_r_base.a4",
+      "source_size": [
+        122,
+        63
+      ],
+      "source_pos": [
+        122,
+        60
+      ],
+      "crop_top": 1,
+      "crop_bottom": 4,
+      "flash_size": [
+        122,
+        58
+      ],
+      "flash_pos": [
+        122,
+        61
+      ],
+      "stride": 61,
+      "a4_bytes": 3538,
+      "source_a4_bytes": 3843,
+      "sha256": "e3a04f1d244610dfe1522379d7c94b583ee0ab9fd2eab047df32e9db8c0e8eed",
+      "source_sha256": "7c2800647bf97a493e2a1460c0e32144f82cf46da915b2876dae3b23f012e5b7"
+    },
+    "clasp": {
+      "source": "clasp_base.a4",
+      "source_size": [
+        246,
+        124
+      ],
+      "source_pos": [
+        -2,
+        56
+      ],
+      "crop_top": 20,
+      "crop_bottom": 6,
+      "flash_size": [
+        246,
+        98
+      ],
+      "flash_pos": [
+        -2,
+        76
+      ],
+      "stride": 123,
+      "a4_bytes": 12054,
+      "source_a4_bytes": 15252,
+      "sha256": "114977038a12af491633b7c454f6859185cfbf8229385429b21b8b69124ca96a",
+      "source_sha256": "9c1bb7d9a75cedb2ea4e5b3690941f8623513965ceeb8f91455c1001d49885f4"
+    },
+    "clasp_shadow": {
+      "source": "clasp_shadow.a4",
+      "source_size": [
+        246,
+        124
+      ],
+      "source_pos": [
+        -2,
+        56
+      ],
+      "crop_top": 23,
+      "crop_bottom": 7,
+      "flash_size": [
+        246,
+        94
+      ],
+      "flash_pos": [
+        -2,
+        79
+      ],
+      "stride": 123,
+      "a4_bytes": 11562,
+      "source_a4_bytes": 15252,
+      "sha256": "0ac67c3a9408734da554157e576c315e31a37f8d34ce6015ddc0b769bcf56539",
+      "source_sha256": "a1ef54fecba807ed21d295a659c4fa43f49ffef84ce75abaec1d2e004111f86b"
     },
     "logo": {
-      "size": [
-        162,
-        42
+      "source": "logo.a4",
+      "source_size": [
+        164,
+        27
       ],
-      "a4_bytes": 3402
+      "source_pos": [
+        38,
+        206
+      ],
+      "crop_top": 0,
+      "crop_bottom": 0,
+      "flash_size": [
+        164,
+        27
+      ],
+      "flash_pos": [
+        38,
+        206
+      ],
+      "stride": 82,
+      "a4_bytes": 2214,
+      "source_a4_bytes": 2214,
+      "sha256": "17b8db244a35213adcbb2664e844b28143759b8a8d7e33253d10b53918d57436",
+      "source_sha256": "17b8db244a35213adcbb2664e844b28143759b8a8d7e33253d10b53918d57436"
     },
     "tagline": {
-      "size": [
-        186,
-        14
+      "source": "tagline.a4",
+      "source_size": [
+        158,
+        13
       ],
-      "a4_bytes": 1302
+      "source_pos": [
+        41,
+        245
+      ],
+      "crop_top": 0,
+      "crop_bottom": 0,
+      "flash_size": [
+        158,
+        13
+      ],
+      "flash_pos": [
+        41,
+        245
+      ],
+      "stride": 79,
+      "a4_bytes": 1027,
+      "source_a4_bytes": 1027,
+      "sha256": "932d091412b888a5fffbbd3f2529db23269754fc22829ea6633b218d444654c8",
+      "source_sha256": "932d091412b888a5fffbbd3f2529db23269754fc22829ea6633b218d444654c8"
     }
   },
-  "logo_block": 6,
-  "tagline": "CONNECTING PEOPLE",
   "colors": {
-    "arm": "#D8D3C6",
-    "grip": "#E4DFD2",
-    "logo": "#3B72D9",
-    "tagline": "#9AA6B8"
+    "silhouette": "#3B2F2A",
+    "skin": "#E8C1B0",
+    "shadow": "#8C5340",
+    "logo": "#124191",
+    "tagline": "#555555"
+  },
+  "timeline_ms": {
+    "hand_l_in": 100,
+    "hand_r_in": 190,
+    "hands_rest": 1150,
+    "crossfade": [
+      1160,
+      1220
+    ],
+    "logo_in": [
+      1700,
+      2130
+    ],
+    "tagline_in": [
+      2030,
+      2460
+    ],
+    "hold": [
+      2460,
+      3200
+    ]
+  },
+  "flash": {
+    "masks_total_bytes": 37615,
+    "source_masks_total_bytes": 47544,
+    "previous_masks_total_bytes": 10464,
+    "increment_bytes": 27151
   },
   "chime": {
     "source": "self-composed four-note bell arpeggio; synthesized here, no recorded audio",

@@ -6,44 +6,37 @@
 #include "esp_log.h"
 #endif
 
-/* Self-drawn Nokia-style power-on storyboard, 12 frames over 2.6 s:
- *   120-1050 ms  two forearms slide in from the screen edges (ease-out)
- *   1050-1200 ms clasped hands fade in at the centre
- *   1400-1700 ms hands fade out
- *   1700-2000 ms NOKIA wordmark fades in (with a small upward settle)
- *   2000-2250 ms CONNECTING PEOPLE tagline fades in
- *   2250-2600 ms settled; the timer pauses and the overlay keeps the final
- *               brand frame until the real page is ready.
- * Only five Flash-mapped A4 masks are used, so a frame change costs a position
- * and opacity write; there is no decoded frame buffer, no heap allocation per
- * frame and no full-screen animation cache. */
-#define BOOT_ANIM_MS 2600u
-#define ARM_START_MS 120u
-#define ARM_MOVE_MS 930u
-#define GRIP_START_MS (ARM_START_MS + ARM_MOVE_MS) /* 1050 ms */
-#define GRIP_FADE_MS 150u
-#define GRIP_RISE_MS 150u
-#define HAND_FADE_START_MS 1400u
-#define HAND_FADE_MS 300u
+/* Colour-lite Nokia-style power-on storyboard, 3.2 s on a white background:
+ *   0-100 ms      white
+ *   100-1150 ms   adult left hand slides in from the left edge (ease-out cubic)
+ *   190-1150 ms   child right hand slides in from the right edge, ends together
+ *   1160-1220 ms  60 ms cross-fade: hand masks 255->0 while the clasp masks
+ *                 0->255; the clasp layers are the last hand children so they
+ *                 cover the fading hands instead of leaving a ghost
+ *   1700-2130 ms  NOKIA wordmark fades in and settles upward by 6 px
+ *   2030-2460 ms  CONNECTING PEOPLE fades in
+ *   2460-3200 ms  hold; the timer pauses and the overlay keeps the brand frame
+ * Only six Flash-mapped A4 masks are used: the entering hands carry a single
+ * silhouette tint, the clasp is a calibrated skin base plus shadow mask stacked
+ * on top. A frame change is only a position and opacity write, so this module
+ * keeps no decoded frame buffer and performs no per-frame heap allocation. */
+#define BOOT_ANIM_MS 3200u
+#define HAND_L_IN_START_MS 100u
+#define HAND_L_IN_MS 1050u /* arrives at 1150 ms */
+#define HAND_R_IN_START_MS 190u
+#define HAND_R_IN_MS 960u /* arrives at 1150 ms */
+#define CROSS_START_MS 1160u
+#define CROSS_MS 60u
 #define LOGO_START_MS 1700u
-#define LOGO_FADE_MS 300u
-#define LOGO_SLIDE_PX 16
-#define TAGLINE_START_MS 2000u
-#define TAGLINE_FADE_MS 250u
-#define SCREEN_W 240
-#define SCREEN_H 320
-#define ARM_Y 183
-#define ARM_REST_L 24
-#define ARM_REST_R (SCREEN_W - BOOT_ARM_W - ARM_REST_L) /* 120 */
-#define GRIP_X ((SCREEN_W - BOOT_GRIP_W) / 2)
-#define GRIP_Y ((SCREEN_H - BOOT_GRIP_H) / 2 + 40) /* 168 */
-#define LOGO_X ((SCREEN_W - BOOT_LOGO_W) / 2)
-#define LOGO_Y ((SCREEN_H - BOOT_LOGO_H) / 2 - 14) /* 125 */
-#define TAGLINE_X ((SCREEN_W - BOOT_TAGLINE_W) / 2)
-#define TAGLINE_Y (LOGO_Y + BOOT_LOGO_H + 14) /* 181 */
+#define LOGO_MS 430u
+#define LOGO_SLIDE_PX 6
+#define TAGLINE_START_MS 2030u
+#define TAGLINE_MS 430u
+#define HAND_L_START_X (-(int)BOOT_HAND_L_W + BOOT_HAND_L_X) /* -154 */
+#define HAND_R_START_X (BOOT_CANVAS_W + 2)                   /* 242 */
 
 static struct {
-  lv_obj_t *root, *arm_l, *arm_r, *grip, *logo, *tagline, *covered;
+  lv_obj_t *root, *hand_l, *hand_r, *clasp, *clasp_shadow, *logo, *tagline, *covered;
   lv_timer_t *timer;
   uint32_t started, last_tick, slow_at;
   uint16_t ticks, max_gap;
@@ -80,6 +73,21 @@ static lv_opa_t fade_in(unsigned age, unsigned start, unsigned span) {
   return (lv_opa_t)((age - start) * 255u / span);
 }
 
+/* Cubic ease-out in 1/1024 units: 0 at the start, 1024 once fully arrived.
+ * The extra precision keeps the final settle smooth for long slow-out moves. */
+static unsigned ease_out(unsigned age, unsigned start, unsigned span) {
+  if (age <= start) return 0;
+  unsigned elapsed = age - start;
+  if (elapsed >= span) return 1024;
+  unsigned progress = elapsed * 1024u / span;
+  unsigned inverse = 1024u - progress;
+  return 1024u - (inverse * inverse * inverse) / 1048576u;
+}
+
+static int slide(int from, int to, unsigned eased) {
+  return from + (to - from) * (int)eased / 1024;
+}
+
 static void tick(lv_timer_t *timer) {
   (void)timer;
   unsigned age = B.drawn ? lv_tick_elaps(B.started) : 0;
@@ -92,55 +100,52 @@ static void tick(lv_timer_t *timer) {
     B.last_tick = lv_tick_get();
     B.ticks++;
   }
-  // Forearms: quadratic ease-out from just off-screen to the centre.
-  unsigned move_age = age > ARM_START_MS ? age - ARM_START_MS : 0;
-  if (move_age > ARM_MOVE_MS) move_age = ARM_MOVE_MS;
-  unsigned progress = move_age * 256u / ARM_MOVE_MS;
-  unsigned eased = 256u - ((256u - progress) * (256u - progress)) / 256u;
-  int arm_l = -(int)BOOT_ARM_W + (int)((BOOT_ARM_W + ARM_REST_L) * eased / 256u);
-  int arm_r = SCREEN_W - (int)((SCREEN_W - ARM_REST_R) * eased / 256u);
-  lv_obj_set_pos(B.arm_l, arm_l, ARM_Y);
-  lv_obj_set_pos(B.arm_r, arm_r, ARM_Y);
-  // Hands (forearms + clasp) fade out together after the handshake.
+  // Hands slide in from just off-screen and meet in the middle at 1150 ms.
+  int hand_l_x = slide(HAND_L_START_X, BOOT_HAND_L_X,
+                       ease_out(age, HAND_L_IN_START_MS, HAND_L_IN_MS));
+  int hand_r_x = slide(HAND_R_START_X, BOOT_HAND_R_X,
+                       ease_out(age, HAND_R_IN_START_MS, HAND_R_IN_MS));
+  lv_obj_set_pos(B.hand_l, hand_l_x, BOOT_HAND_L_Y);
+  lv_obj_set_pos(B.hand_r, hand_r_x, BOOT_HAND_R_Y);
+  // 60 ms cross-fade to the clasp at 1160-1220 ms. Both clasp layers share one
+  // opacity so the skin base and its shadow always cross-fade together.
   lv_opa_t hands = LV_OPA_COVER;
-  if (age > HAND_FADE_START_MS) {
-    unsigned fade_age = age - HAND_FADE_START_MS;
-    hands = fade_age >= HAND_FADE_MS ? LV_OPA_TRANSP
-                                     : (lv_opa_t)(255u - fade_age * 255u / HAND_FADE_MS);
+  lv_opa_t clasp = LV_OPA_TRANSP;
+  if (age >= CROSS_START_MS) {
+    unsigned crossed = age - CROSS_START_MS;
+    if (crossed >= CROSS_MS) {
+      hands = LV_OPA_TRANSP;
+      clasp = LV_OPA_COVER;
+    } else {
+      clasp = (lv_opa_t)(crossed * 255u / CROSS_MS);
+      hands = (lv_opa_t)(255u - clasp);
+    }
   }
-  lv_obj_set_style_opa(B.arm_l, hands, 0);
-  lv_obj_set_style_opa(B.arm_r, hands, 0);
-  set_visible(B.arm_l, hands != LV_OPA_TRANSP);
-  set_visible(B.arm_r, hands != LV_OPA_TRANSP);
-  if (age >= GRIP_START_MS && hands != LV_OPA_TRANSP) {
-    lv_opa_t grip = fade_in(age, GRIP_START_MS, GRIP_FADE_MS);
-    if (grip > hands) grip = hands;
-    // A short 4 px settle makes the clasp feel like it meets the hands.
-    unsigned rise_age = age - GRIP_START_MS;
-    if (rise_age > GRIP_RISE_MS) rise_age = GRIP_RISE_MS;
-    int grip_y = GRIP_Y + (int)((GRIP_RISE_MS - rise_age) * 4u / GRIP_RISE_MS);
-    lv_obj_set_pos(B.grip, GRIP_X, grip_y);
-    lv_obj_set_style_opa(B.grip, grip, 0);
-    set_visible(B.grip, true);
-  } else {
-    set_visible(B.grip, false);
-  }
+  lv_obj_set_style_opa(B.hand_l, hands, 0);
+  lv_obj_set_style_opa(B.hand_r, hands, 0);
+  set_visible(B.hand_l, hands != LV_OPA_TRANSP);
+  set_visible(B.hand_r, hands != LV_OPA_TRANSP);
+  lv_obj_set_style_opa(B.clasp, clasp, 0);
+  lv_obj_set_style_opa(B.clasp_shadow, clasp, 0);
+  set_visible(B.clasp, clasp != LV_OPA_TRANSP);
+  set_visible(B.clasp_shadow, clasp != LV_OPA_TRANSP);
   // Wordmark, then tagline. The wordmark settles upward while it fades in.
-  lv_opa_t logo = fade_in(age, LOGO_START_MS, LOGO_FADE_MS);
+  lv_opa_t logo = fade_in(age, LOGO_START_MS, LOGO_MS);
   if (logo == LV_OPA_TRANSP) {
     set_visible(B.logo, false);
   } else {
-    unsigned logo_progress = age - LOGO_START_MS;
-    if (logo_progress > LOGO_FADE_MS) logo_progress = LOGO_FADE_MS;
-    int logo_y = LOGO_Y + (int)((LOGO_FADE_MS - logo_progress) * LOGO_SLIDE_PX / LOGO_FADE_MS);
-    lv_obj_set_pos(B.logo, LOGO_X, logo_y);
+    unsigned progress = age - LOGO_START_MS;
+    if (progress > LOGO_MS) progress = LOGO_MS;
+    int logo_y = BOOT_LOGO_Y + (int)((LOGO_MS - progress) * LOGO_SLIDE_PX / LOGO_MS);
+    lv_obj_set_pos(B.logo, BOOT_LOGO_X, logo_y);
     lv_obj_set_style_opa(B.logo, logo, 0);
     set_visible(B.logo, true);
   }
-  lv_opa_t tagline = fade_in(age, TAGLINE_START_MS, TAGLINE_FADE_MS);
+  lv_opa_t tagline = fade_in(age, TAGLINE_START_MS, TAGLINE_MS);
   if (tagline == LV_OPA_TRANSP) {
     set_visible(B.tagline, false);
   } else {
+    lv_obj_set_pos(B.tagline, BOOT_TAGLINE_X, BOOT_TAGLINE_Y);
     lv_obj_set_style_opa(B.tagline, tagline, 0);
     set_visible(B.tagline, true);
   }
@@ -159,31 +164,35 @@ bool ui_boot_open(void) {
   B.root = lv_obj_create(lv_layer_top());
   if (!B.root) return false;
   lv_obj_remove_style_all(B.root);
-  lv_obj_set_size(B.root, SCREEN_W, SCREEN_H);
-  lv_obj_set_style_bg_color(B.root, lv_color_hex(0x000000), 0);
+  lv_obj_set_size(B.root, BOOT_CANVAS_W, BOOT_CANVAS_H);
+  lv_obj_set_style_bg_color(B.root, lv_color_hex(0xFFFFFF), 0);
   lv_obj_set_style_bg_opa(B.root, LV_OPA_COVER, 0);
   lv_obj_remove_flag(B.root, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
   lv_obj_add_event_cb(B.root, drawn, LV_EVENT_DRAW_POST, NULL);
-  B.arm_l = make_tinted_image(B.root, &boot_arm_l, BOOT_ARM_COLOR);
-  B.arm_r = make_tinted_image(B.root, &boot_arm_r, BOOT_ARM_COLOR);
-  B.grip = make_tinted_image(B.root, &boot_grip, BOOT_GRIP_COLOR);
+  // Creation order is the draw order: hands, clasp base, clasp shadow, brand.
+  B.hand_l = make_tinted_image(B.root, &boot_hand_l, BOOT_SILHOUETTE_COLOR);
+  B.hand_r = make_tinted_image(B.root, &boot_hand_r, BOOT_SILHOUETTE_COLOR);
+  B.clasp = make_tinted_image(B.root, &boot_clasp, BOOT_SKIN_COLOR);
+  B.clasp_shadow = make_tinted_image(B.root, &boot_clasp_shadow, BOOT_SHADOW_COLOR);
   B.logo = make_tinted_image(B.root, &boot_logo, BOOT_LOGO_COLOR);
   B.tagline = make_tinted_image(B.root, &boot_tagline, BOOT_TAGLINE_COLOR);
-  if (!B.arm_l || !B.arm_r || !B.grip || !B.logo || !B.tagline) {
+  if (!B.hand_l || !B.hand_r || !B.clasp || !B.clasp_shadow || !B.logo || !B.tagline) {
     ui_boot_close();
     return false;
   }
-  lv_obj_set_pos(B.arm_l, -BOOT_ARM_W, ARM_Y);
-  lv_obj_set_pos(B.arm_r, SCREEN_W, ARM_Y);
-  lv_obj_set_pos(B.grip, GRIP_X, GRIP_Y);
-  lv_obj_set_pos(B.logo, LOGO_X, LOGO_Y);
-  lv_obj_set_pos(B.tagline, TAGLINE_X, TAGLINE_Y);
-  set_visible(B.grip, false);
+  lv_obj_set_pos(B.hand_l, HAND_L_START_X, BOOT_HAND_L_Y);
+  lv_obj_set_pos(B.hand_r, HAND_R_START_X, BOOT_HAND_R_Y);
+  lv_obj_set_pos(B.clasp, BOOT_CLASP_X, BOOT_CLASP_Y);
+  lv_obj_set_pos(B.clasp_shadow, BOOT_CLASP_SHADOW_X, BOOT_CLASP_SHADOW_Y);
+  lv_obj_set_pos(B.logo, BOOT_LOGO_X, BOOT_LOGO_Y + LOGO_SLIDE_PX);
+  lv_obj_set_pos(B.tagline, BOOT_TAGLINE_X, BOOT_TAGLINE_Y);
+  set_visible(B.clasp, false);
+  set_visible(B.clasp_shadow, false);
   set_visible(B.logo, false);
   set_visible(B.tagline, false);
   // LVGL draws the active screen before the top layer even if it is covered.
-  // Avoid repeatedly decoding/rendering the hidden legacy home under the logo.
-  // OPA_LAYERED == 0 skips the entire subtree before any layer allocation.
+  // Avoid repeatedly decoding/rendering the hidden legacy home under the boot
+  // frame. OPA_LAYERED == 0 skips the entire subtree before any layer alloc.
   // Do not use HIDDEN on a screen: removing it touches a nonexistent parent.
   B.covered = lv_screen_active();
   lv_style_value_t previous;
