@@ -3,8 +3,8 @@
 
 The five source-derived faces are 2bpp: half the native glyph bytes of 4bpp,
 which is the largest single contribution to the application image. The
-runtime-only IPA face stays 4bpp because its 25 thin phonetic glyphs are a tiny
-subset where the finer antialiasing still matters.
+runtime-only IPA face stays 4bpp because its thin phonetic glyphs are a small,
+explicit subset where the finer antialiasing still matters.
 """
 from pathlib import Path
 import argparse
@@ -24,13 +24,25 @@ PHONETIC_BPP = 4
 # The vocabulary service sends real IPA in the /session "p" field. Those bytes
 # are runtime network data, so the UI string-literal scan can never discover
 # them: enumerate the shipped word list's non-ASCII repertoire here instead
-# (22 IPA letters plus the full-width semicolon / left quote / zero-width space
+# (IPA letters plus the full-width semicolon / left quote / zero-width space
 # that dirty upstream entries embed). They get their own 16px subset that the
 # vocabulary page attaches as an LVGL fallback of the body face, so the shipped
 # body face (and every other screen's line metrics) stays unchanged; U+200B is a
 # blank zero-advance glyph. Each one is cmap-asserted by
 # tests/host/ui/test_vocab_ui.c, so /ˈsɪstəm/ renders as real IPA, not "sistem".
-PHONETIC_CHARS = "ˈˌːɪəɛæʃʒɑɚɔʌʊɡɝŋθðɜʳε；‘\u200b"
+#
+# A user-supplied word book also contained characters outside the shipped list,
+# which rendered as missing-glyph boxes on the device. Keep a safety margin here:
+# U+0252 ɒ is standard IPA; U+04D9 ә and U+0454 є are Cyrillic lookalikes the
+# backend normalizes to ə/ɛ, but offline/cached data can still carry the raw
+# codepoint, so the font must be tolerant instead of relying on the normalizer.
+# The rest is the common English IPA repertoire, so future word books cannot
+# reintroduce boxes without another font regeneration.
+PHONETIC_CHARS = (
+    "ˈˌːɪəɛæʃʒɑɚɔʌʊɡɝŋθðɜʳε；‘\u200b"  # shipped cet46 repertoire
+    "ɒәє"  # observed in a custom word book (ɒ IPA; ә/є normalization tolerance)
+    "ɾʔʤʧɹɫˑʰʲʷɐɘɵɤɯʉɨɞɶ"  # common English IPA safety margin
+)
 
 
 def strings(path):

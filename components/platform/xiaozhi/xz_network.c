@@ -562,10 +562,32 @@ static bool wifi_quiesce(atomic_bool *cancel, int64_t deadline) {
   }
   return false;
 }
-// Home networks often run several APs with one SSID (AC+AP roaming); the STA
-// otherwise tends to stay on whichever BSSID it associates with first, even a
-// much weaker one. Before connecting, scan for the same SSID and pin the
-// strongest BSSID. Any scan problem falls back to normal automatic selection.
+/* Strongest-AP (BSSID pinning) compile-time switch.
+ *
+ * Home networks often run several APs with one SSID (AC+AP "roaming"); the STA
+ * otherwise tends to stay on whichever BSSID it associates with first, even a
+ * much weaker one. This optional path scans every channel for the same SSID and
+ * pins the strongest BSSID before associating.
+ *
+ * Default 0 = stock ESP-IDF automatic AP selection: no scan and no BSSID pin on
+ * boot, manual provisioning, or reconnect. The ESP32 STA does not roam on its
+ * own and has no 802.11k/v/r fast-roaming support: after a real link loss it
+ * re-associates (typically within 1-3 s) through the driver's automatic AP
+ * selection, which re-evaluates every AP it can hear. That is the behaviour the
+ * default keeps, and it is what a standard home router/AC setup expects.
+ *
+ * To re-enable, compile this component with -DXZ_WIFI_STRONGEST_AP=1, e.g.
+ * target_compile_definitions(${COMPONENT_LIB} PRIVATE XZ_WIFI_STRONGEST_AP=1)
+ * in components/platform/xiaozhi/CMakeLists.txt. Cost when enabled: one
+ * blocking all-channel scan (up to ~2 s) per connection attempt, a >= 20 KB
+ * free-heap floor, and roughly 1-2 KB more flash; a scan failure still falls
+ * back to automatic selection.
+ */
+#ifndef XZ_WIFI_STRONGEST_AP
+#define XZ_WIFI_STRONGEST_AP 0
+#endif
+
+#if XZ_WIFI_STRONGEST_AP
 #define WIFI_BSSID_SCAN_MIN_HEAP 20480u
 static bool connect_pinned_bssid;
 /* Snapshot of the pinned candidate for the WARN result line and the automatic
@@ -654,11 +676,18 @@ static bool wifi_pick_bssid(const wifi_config_t *config, uint8_t bssid[6], int *
   *channel = best_channel;
   return true;
 }
+#endif // XZ_WIFI_STRONGEST_AP
 
 static bool connect_wifi(const wifi_config_t *config, atomic_bool *cancel, int64_t deadline,
                          bool allow_pin) {
+#if XZ_WIFI_STRONGEST_AP
   connect_pinned_bssid = false;
   pinned_attempted = false;
+#else
+  /* Default firmware path: never scan or pin; allow_pin stays false so every
+   * caller gets the driver's plain automatic selection. */
+  (void)allow_pin;
+#endif
   if (!wifi_quiesce(cancel, deadline)) return false;
   atomic_store(&connect_failed, false);
   atomic_store(&failure_reason, 0);
@@ -668,6 +697,10 @@ static bool connect_wifi(const wifi_config_t *config, atomic_bool *cancel, int64
                      !memcmp(next.sta.ssid, recent_ap.ssid, 32) ? recent_ap.primary : 0;
   next.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
   next.sta.failure_retry_cnt = 0;
+#if XZ_WIFI_STRONGEST_AP
+  /* Only the pin feature writes these fields. Automatic-mode callers always
+   * pass a zeroed config, so leaving them untouched keeps the default path free
+   * of driver fields the host test's minimal wifi_config_t fake does not model. */
   next.sta.bssid_set = 0;
   memset(next.sta.bssid, 0, sizeof next.sta.bssid);
   uint8_t best_bssid[6];
@@ -691,6 +724,7 @@ static bool connect_wifi(const wifi_config_t *config, atomic_bool *cancel, int64
              best_bssid[5], best_rssi, second_rssi, (unsigned)best_channel,
              (unsigned)esp_get_free_heap_size());
   }
+#endif
   atomic_store(&wifi_connecting, true);
   bool ok = esp_wifi_set_config(WIFI_IF_STA, &next) == ESP_OK;
   if (ok) {
@@ -724,7 +758,9 @@ static bool wait_for_ip(atomic_bool *cancel, bool has_alternatives, int64_t full
 static bool try_saved(const xz_wifi_profile_t *p, atomic_bool *cancel,
                       bool has_alternatives, wifi_config_t *connected) {
   profile_config(p, connected);
-  bool started = connect_wifi(connected, cancel, wifi_now_ms() + XZ_WIFI_ATTEMPT_MS, true);
+  bool started = connect_wifi(connected, cancel, wifi_now_ms() + XZ_WIFI_ATTEMPT_MS,
+                              XZ_WIFI_STRONGEST_AP);
+#if XZ_WIFI_STRONGEST_AP
   // connect_wifi() resets the module state on every attempt, so snapshot the
   // pinned candidate before the fallback attempt can overwrite it.
   bool pinned = pinned_attempted;
@@ -732,10 +768,15 @@ static bool try_saved(const xz_wifi_profile_t *p, atomic_bool *cancel,
   int pinned_signal = pinned_rssi;
   unsigned pinned_count = pinned_matches;
   memcpy(pinned_mac, pinned_bssid, 6);
-  bool connected_ok = false, fallback = false;
+#endif
+  bool connected_ok = false;
+#if XZ_WIFI_STRONGEST_AP
+  bool fallback = false;
+#endif
   if (started) {
     int64_t full_deadline = wifi_now_ms() + XZ_WIFI_ATTEMPT_MS;
     connected_ok = wait_for_ip(cancel, has_alternatives, full_deadline);
+#if XZ_WIFI_STRONGEST_AP
     // The strongest BSSID may vanish between scan and connect (AP radio reset,
     // roaming). Fall back once to automatic AP selection instead of dead-ending on
     // the pinned MAC. The retry must not pin again, or it would just repeat the
@@ -749,7 +790,9 @@ static bool try_saved(const xz_wifi_profile_t *p, atomic_bool *cancel,
       if (connect_wifi(connected, cancel, wifi_now_ms() + XZ_WIFI_ATTEMPT_MS, false))
         connected_ok = wait_for_ip(cancel, false, wifi_now_ms() + XZ_WIFI_ATTEMPT_MS);
     }
+#endif
   }
+#if XZ_WIFI_STRONGEST_AP
   if (pinned) {
     // One greppable line for device validation: which AP was selected and how
     // the pinned/automatic attempts ended.
@@ -758,6 +801,7 @@ static bool try_saved(const xz_wifi_profile_t *p, atomic_bool *cancel,
              pinned_mac[5], pinned_signal, pinned_count,
              connected_ok ? (fallback ? "回退自动成功" : "锁定成功") : (fallback ? "回退自动失败" : "失败"));
   }
+#endif
   if (connected_ok) {
     memset(&recent_ap, 0, sizeof recent_ap);
     (void)esp_wifi_sta_get_ap_info(&recent_ap);
@@ -983,7 +1027,8 @@ bool xz_wifi_open(bool setup, atomic_bool *cancel, xz_status_fn status,
       xSemaphoreGive(credential_guard);
       trying = true;
       attempt_deadline = wifi_now_ms() + XZ_WIFI_AUTO_BUDGET_MS;
-      if (!connect_wifi(&config, cancel, attempt_deadline, true)) atomic_store(&connect_failed, true);
+      if (!connect_wifi(&config, cancel, attempt_deadline, XZ_WIFI_STRONGEST_AP))
+        atomic_store(&connect_failed, true);
       status(XZ_WIFI, "正在连接 Wi-Fi");
     } else if (!trying && !success_until && !setup && profiles.count &&
                !manual_submission && !phone_connected && !atomic_load(&credentials_ready) &&
@@ -991,7 +1036,8 @@ bool xz_wifi_open(bool setup, atomic_bool *cancel, xz_status_fn status,
       profile_config(&profiles.items[next_saved], &config);
       next_saved = (next_saved + 1) % profiles.count;
       attempt_deadline = wifi_now_ms() + XZ_WIFI_ATTEMPT_MS;
-      trying = automatic_attempt = connect_wifi(&config, cancel, attempt_deadline, true);
+      trying = automatic_attempt = connect_wifi(&config, cancel, attempt_deadline,
+                                                XZ_WIFI_STRONGEST_AP);
       retry_at = wifi_now_ms() + 5000;
     }
     if (trying && atomic_load(&got_ip) && wifi_current_link()) {
@@ -1064,6 +1110,7 @@ void xz_wifi_standby_reconnect(void) {
   // While DHCP or association is still pending, leave that attempt in flight.
   if (!net_started || ap || atomic_load(&disconnect_waiting) ||
       !atomic_exchange(&connect_failed, false)) return;
+#if XZ_WIFI_STRONGEST_AP
   // The pinned BSSID is a one-shot choice for the connection attempt that
   // picked it. After a link loss it must not strand the station on a vanished
   // MAC/channel, so drop the pin before the retry scans again.
@@ -1078,6 +1125,10 @@ void xz_wifi_standby_reconnect(void) {
     memset(&live, 0, sizeof live);
     connect_pinned_bssid = false;
   }
+#endif
+  // Default (XZ_WIFI_STRONGEST_AP=0) and post-pin paths are identical here:
+  // esp_wifi_connect() lets the driver pick an AP automatically, so a link loss
+  // re-associates without needing a scan or a stored BSSID.
   if (esp_wifi_connect() != ESP_OK) atomic_store(&connect_failed, true);
 }
 void xz_wifi_close(void) {

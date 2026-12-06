@@ -7,8 +7,8 @@
 // server-driven progress, need_repeat random re-insertion into the remaining
 // queue (never immediately adjacent, capped per word), the settle/page-end rule
 // that a page with pending repeats is not paged past, skipping already-passed
-// items, real UTF-8 IPA on the phonetic line (every code point the shipped word
-// list uses must resolve through the body face's IPA fallback chain), the width
+// items, real UTF-8 IPA on the phonetic line (every code point in the IPA
+// subset must resolve through the body face's IPA fallback chain), the width
 // of the Chinese hint lines in the real font, and leak-free open/close/pixel
 // restore.
 #include "overlay_test_display.h"
@@ -20,30 +20,39 @@ static const char *const HINT_BLIND = "上键 认识 · 下键 不认识";
 static const char *const HINT_REVEAL = "上键 太熟悉了 · 下键 下一个";
 static const char *const HINT_DONE = "上键 背明天 · 下键 结束\n长按确定退出";
 
-// Every non-ASCII code point the shipped cet46 word list uses in its "p"
-// (phonetic) field: 22 IPA letters plus the full-width semicolon / left quote /
-// zero-width space that dirty upstream entries carry. The page must render all
-// of them, never a missing-glyph placeholder.
+// Every non-ASCII code point the vocabulary page must render: the shipped
+// cet46 word list's IPA letters plus the full-width semicolon / left quote /
+// zero-width space that dirty upstream entries carry; the standard IPA letter
+// ɒ and the Cyrillic lookalikes ә/є that a user custom word book contained
+// (the backend normalizes ә/є, but offline/cached data can still carry the raw
+// codepoint, so the font is tolerant); and the common-English-IPA safety margin
+// compiled into ui_font_ipa so a future word book cannot show boxes again.
+// The page must render all of them, never a missing-glyph placeholder.
 static const uint32_t PHONETIC_CODEPOINTS[] = {
-    0x00E6, 0x00F0, 0x014B, 0x0251, 0x0254, 0x0259, 0x025A, 0x025B, 0x025C,
-    0x025D, 0x0261, 0x026A, 0x0283, 0x028A, 0x028C, 0x0292, 0x02B3, 0x02C8,
-    0x02CC, 0x02D0, 0x03B5, 0x03B8, 0x200B, 0x2018, 0xFF1B,
+    0x00E6, 0x00F0, 0x014B, 0x0250, 0x0251, 0x0252, 0x0254, 0x0258, 0x0259,
+    0x025A, 0x025B, 0x025C, 0x025D, 0x025E, 0x0261, 0x0264, 0x0268, 0x026A,
+    0x026B, 0x026F, 0x0275, 0x0276, 0x0279, 0x027E, 0x0283, 0x0289, 0x028A,
+    0x028C, 0x0292, 0x0294, 0x02A4, 0x02A7, 0x02B0, 0x02B2, 0x02B3, 0x02B7,
+    0x02C8, 0x02CC, 0x02D0, 0x02D1, 0x03B5, 0x03B8, 0x0454, 0x04D9, 0x200B,
+    0x2018, 0xFF1B,
 };
-// The subset that only the runtime-only ui_font_ipa face carries: the 22 IPA
-// letters plus the blank zero-width space. U+FF1B/U+2018 are already body glyphs.
-#define IPA_ONLY_CODEPOINTS 23
+// The subset that only the runtime-only ui_font_ipa face carries: every code
+// point except U+FF1B/U+2018, which are already body glyphs.
+#define IPA_ONLY_CODEPOINTS 45
 
 static void check_glyph(const lv_font_t *font, uint32_t code) {
     lv_font_glyph_dsc_t dsc;
-    assert(lv_font_get_glyph_dsc(font, &dsc, code, 0));
+    // A missing code point resolves to the placeholder box, which is the exact
+    // on-device symptom this subset exists to prevent.
+    assert(lv_font_get_glyph_dsc(font, &dsc, code, 0) && !dsc.is_placeholder);
 }
 
 // The real display chain is fast face -> LVGL fallback; a marker may legitimately
-// come from the fallback, but it must resolve somewhere.
+// come from the fallback, but it must resolve somewhere to a real glyph.
 static void check_chain_glyph(const lv_font_t *font, uint32_t code) {
     for (unsigned depth = 0; font && depth < 4; ++depth, font = font->fallback) {
         lv_font_glyph_dsc_t dsc;
-        if (lv_font_get_glyph_dsc(font, &dsc, code, 0)) return;
+        if (lv_font_get_glyph_dsc(font, &dsc, code, 0) && !dsc.is_placeholder) return;
     }
     assert(0);
 }
