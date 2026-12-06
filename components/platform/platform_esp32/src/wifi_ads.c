@@ -647,7 +647,16 @@ static void rotate_tick(uint64_t now_us) {
   current = g_current;
   taskEXIT_CRITICAL(&g_lock);
   if (!snapshot.enabled) { anchor_us = now_us; return; }
-  if (anchor_us && now_us - anchor_us < (uint64_t)snapshot.interval_s * 1000000ULL)
+  if (!anchor_us) { anchor_us = now_us; return; }  // first tick only anchors
+  // Never rotate while a phone is associated: changing the beacon SSID would
+  // drop it, and a phone that is still scanning could never join. Freeze the
+  // timer so one full interval passes after the last client leaves.
+  wifi_sta_list_t stations;
+  if (esp_wifi_ap_get_sta_list(&stations) == ESP_OK && stations.num > 0) {
+    anchor_us = now_us;
+    return;
+  }
+  if (now_us - anchor_us < (uint64_t)snapshot.interval_s * 1000000ULL)
     return;
   anchor_us = now_us;
   unsigned next = snapshot.count ? wifi_ads_next(current, snapshot.count) : 0;
