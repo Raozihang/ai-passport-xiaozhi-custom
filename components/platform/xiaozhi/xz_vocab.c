@@ -1,9 +1,14 @@
 #include "xz_vocab.h"
+#include "xz_network.h"
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
+#include "esp_err.h"
+#include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_mac.h"
+#include "esp_system.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -13,16 +18,23 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 // Vocabulary API client. Everything that can block (NVS, DNS, TLS, cJSON) runs
 // on its own task; the LVGL/voice worker only exchanges small events with it.
-// A failed fetch is reported to the page, while a failed rating is retried once
-// in the background and then only logged: the page has already advanced and
-// must stay responsive.
+// A failed fetch is reported to the page, while a failed rating is only logged:
+// the page has already advanced and must stay responsive.
+//
+// Transport note: the primary channel is the direct origin IP on its dedicated
+// plain-HTTP port 8443 (available regardless of Cloudflare's port-80 policy and
+// fast on a weak link). The Cloudflare HTTPS domain is the only fallback. Each
+// request tries 8443 twice (4 s), then HTTPS twice (15 s); a plain-HTTP 3xx is
+// treated as "switch to HTTPS now" without waiting out the HTTP timeout. XiaoZhi
+// keeps running; no pause/restart is involved.
 
-#define VOCAB_API "https://socializing.rzh.email/vocab/api"
+#define VOCAB_API_TLS "https://socializing.rzh.email/vocab/api"
+#define VOCAB_API_PLAIN "http://103.116.246.203:8443/vocab/api"
 #define VOCAB_NS "vocab"
-#define VOCAB_TIMEOUT_MS 8000
 #define VOCAB_TASK_STACK 8192            // TLS handshake + cJSON need real stack
 #define VOCAB_TASK_PRIORITY 4
 #define VOCAB_EVENT_DEPTH 4
@@ -30,7 +42,7 @@
 #define VOCAB_GRADE_DEPTH 8
 #define VOCAB_RAW_BODY_CAP 512           // /device and /grade responses
 
-typedef enum { CMD_FETCH = 0, CMD_CONTINUE } vocab_cmd_kind_t;
+typedef enum { CMD_FETCH = 0, CMD_CONTINUE, CMD_STOP } vocab_cmd_kind_t;
 typedef struct {
     uint8_t kind;
 } vocab_cmd_t;
@@ -44,6 +56,7 @@ typedef struct {
     size_t cap, len;
     vocab_json_filter_t *filter;         // when set, se/sz are dropped in flight
     bool overflow;
+    char location[160];                  // Location header, for 3xx diagnostics
 } http_rx_t;
 
 static const char *TAG = "vocab";
@@ -56,12 +69,45 @@ static bool s_loaded;
 static char s_token[65];
 static char s_code[8];
 static uint8_t s_last_error;
+// Worker-owned: the 8443 plain-HTTP origin is the default channel; once a
+// request confirms a channel, later requests start with it. HTTP success =>
+// stay on HTTP; only if both HTTP attempts fail and HTTPS rescues the request
+// does the preference flip to HTTPS for the rest of the boot.
+static bool s_prefer_plain = true;
+// Cancel/retire signalling. s_busy is true while the worker is inside a network
+// operation; cancel() asks it to retire when idle so its 8 KiB stack and queue
+// buffers go back to the voice side as soon as possible.
+static atomic_bool s_busy;
+static atomic_bool s_retire;
+// A network-only first failure is retried once internally (1.5 s later) before
+// the page is told to show the error, so the user does not have to press 确定.
+static bool s_defer_network_error;
+static uint8_t s_deferred_error;
+#define VOCAB_WIFI_WAIT_MS 200
+#define VOCAB_WIFI_WAIT_TRIES 25        // 5 s total
+#define VOCAB_RETRY_DELAY_MS 1500
 
 void xz_vocab_items_free(vocab_item_t *items) { free(items); }
 
 static uint8_t vocab_error_for(int status) {
-    if (status <= 0 || status == 408 || status == 425 || status == 429 || status >= 500)
-        return VOCAB_ERROR_NETWORK;
+    if (status == -2) return VOCAB_ERROR_SERVICE;    // response larger than buffer
+    if (status <= 0) return VOCAB_ERROR_NETWORK;     // connect/TLS/DNS/redirect failure
+    return VOCAB_ERROR_SERVICE;                      // any HTTP 4xx/5xx
+}
+
+// Allocation/parse failures are logged explicitly so a field log can tell
+// "内存不足" apart from a real service error; the page shows a matching hint.
+static uint8_t vocab_memory_error(const char *what) {
+    ESP_LOGW(TAG, "内存不足 %s heap=%u largest=%u", what, (unsigned)esp_get_free_heap_size(),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+    return VOCAB_ERROR_MEMORY;
+}
+
+static uint8_t vocab_parse_error(const char *what) {
+    size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+    if (largest < 4096) return vocab_memory_error(what);   // cJSON had no room
+    ESP_LOGW(TAG, "JSON 解析失败 %s heap=%u largest=%u", what, (unsigned)esp_get_free_heap_size(),
+             (unsigned)largest);
     return VOCAB_ERROR_SERVICE;
 }
 
@@ -77,8 +123,23 @@ static void post_event(xz_vocab_event_t *event) {
 }
 
 static void post_error(uint8_t error) {
+    if (s_defer_network_error && error == VOCAB_ERROR_NETWORK) {
+        s_deferred_error = error;        // the fetch wrapper retries once
+        return;
+    }
     xz_vocab_event_t event = {.kind = XZ_VOCAB_EVENT_ERROR, .error = error};
     post_event(&event);
+}
+
+// Wait (up to 5 s, 200 ms poll) for an association plus an IPv4 address. Opening
+// the page right after wake or during a reconnect must not fail with
+// "需要 Wi-Fi" before the station is actually online.
+static void vocab_wait_network(void) {
+    for (unsigned i = 0; i < VOCAB_WIFI_WAIT_TRIES; ++i) {
+        if (xz_wifi_online() || atomic_load(&s_cancelled)) return;
+        vTaskDelay(pdMS_TO_TICKS(VOCAB_WIFI_WAIT_MS));
+    }
+    ESP_LOGW(TAG, "Wi-Fi 未就绪（等待 %u ms）", (unsigned)(VOCAB_WIFI_WAIT_TRIES * VOCAB_WIFI_WAIT_MS));
 }
 
 static void post_pairing(void) {
@@ -149,7 +210,13 @@ static void identity_clear(void) {
 
 static esp_err_t http_event(esp_http_client_event_t *event) {
     http_rx_t *rx = event->user_data;
-    if (event->event_id != HTTP_EVENT_ON_DATA || event->data_len <= 0 || !rx) return ESP_OK;
+    if (!rx) return ESP_OK;
+    if (event->event_id == HTTP_EVENT_ON_HEADER && event->header_key && event->header_value &&
+        !strcasecmp(event->header_key, "Location")) {
+        snprintf(rx->location, sizeof rx->location, "%s", event->header_value);
+        return ESP_OK;
+    }
+    if (event->event_id != HTTP_EVENT_ON_DATA || event->data_len <= 0) return ESP_OK;
     if (rx->filter) {
         if (!vocab_json_filter_push(rx->filter, event->data, (size_t)event->data_len)) {
             rx->overflow = true;
@@ -167,26 +234,36 @@ static esp_err_t http_event(esp_http_client_event_t *event) {
     return ESP_OK;
 }
 
-// Returns the HTTP status, or a negative transport/configuration code.
-// -1: connect/send/read failure, -2: response larger than the buffer,
-// -3: redirect (auto redirect is disabled on purpose).
-static int https_request(const char *url, const char *post, http_rx_t *rx) {
+static void rx_reset(http_rx_t *rx) {
     rx->len = 0;
     rx->overflow = false;
-    if (rx->body && rx->cap) rx->body[0] = '\0';
+    rx->location[0] = '\0';
+    if (rx->filter) vocab_json_filter_init(rx->filter, rx->filter->out, rx->filter->cap);
+    else if (rx->body && rx->cap) rx->body[0] = '\0';
+}
+
+// One connection attempt. Returns the HTTP status, or a negative
+// transport/configuration code: -1 connect/send/read failure, -2 response larger
+// than the buffer, -3 redirect (auto redirect is disabled on purpose).
+static int http_attempt(const char *url, const char *post, int timeout_ms, bool tls,
+                        http_rx_t *rx) {
+    rx_reset(rx);
     esp_http_client_config_t config = {
         .url = url,
-        .timeout_ms = VOCAB_TIMEOUT_MS,
+        .timeout_ms = timeout_ms,
         .buffer_size = 1024,
         .buffer_size_tx = 512,
-        .crt_bundle_attach = esp_crt_bundle_attach,
+        .crt_bundle_attach = tls ? esp_crt_bundle_attach : NULL,
         .disable_auto_redirect = true,
         .event_handler = http_event,
         .user_data = rx,
         .user_agent = "FoloToy-AI-Passport/2.1",
     };
     esp_http_client_handle_t client = esp_http_client_init(&config);
-    if (!client) return -1;
+    if (!client) {
+        ESP_LOGW(TAG, "HTTP 客户端分配失败");
+        return -1;
+    }
     esp_http_client_set_header(client, "Accept", "application/json");
     if (post) {
         esp_http_client_set_method(client, HTTP_METHOD_POST);
@@ -195,10 +272,78 @@ static int https_request(const char *url, const char *post, http_rx_t *rx) {
     }
     esp_err_t err = esp_http_client_perform(client);
     int status = esp_http_client_get_status_code(client);
+    int err_no = esp_http_client_get_errno(client);
+    int tls_error = 0, tls_flags = 0;
+    if (tls) esp_http_client_get_and_clear_last_tls_error(client, &tls_error, &tls_flags);
     esp_http_client_cleanup(client);
-    if (rx->overflow) return -2;
+    if (rx->overflow) {
+        ESP_LOGW(TAG, "响应超出缓冲 (%u 字节上限)", (unsigned)rx->cap);
+        return -2;
+    }
+    // Auto redirect is disabled so the caller can treat a plain-HTTP 3xx as
+    // "switch to the HTTPS attempts now" instead of as an error.
+    if (status >= 300 && status < 400) return status;
     if (err == ESP_ERR_HTTP_MAX_REDIRECT) return -3;
-    if (err != ESP_OK && status < 400) return -1;
+    if (err != ESP_OK && status < 400) {
+        // Keep the low-level cause visible in the serial log: the second TLS
+        // handshake fails for heap reasons and looks like a plain timeout.
+        if (tls)
+            ESP_LOGW(TAG, "HTTPS 连接失败 err=%s errno=%d tls=0x%x flags=0x%x",
+                     esp_err_to_name(err), err_no, tls_error, tls_flags);
+        else
+            ESP_LOGW(TAG, "HTTP(8443) 连接失败 err=%s errno=%d", esp_err_to_name(err), err_no);
+        return -1;
+    }
+    return status;
+}
+
+// Runs one API request through the attempt plan and returns the first HTTP
+// status received, or the last transport error when every attempt failed.
+// A plain-HTTP 3xx (Cloudflare "Always Use HTTPS") skips the remaining HTTP
+// timeouts and jumps directly to the HTTPS attempts.
+static int vocab_request(const char *path, const char *post, http_rx_t *rx) {
+    vocab_attempt_t plan[VOCAB_ATTEMPT_COUNT];
+    vocab_attempt_plan(plan);
+    // A confirmed channel is tried first; the other scheme stays as fallback.
+    // Plan indices are HTTP,HTTP,HTTPS,HTTPS.
+    unsigned order[VOCAB_ATTEMPT_COUNT];
+    if (s_prefer_plain) {
+        unsigned plain[VOCAB_ATTEMPT_COUNT] = {0, 1, 2, 3};
+        memcpy(order, plain, sizeof order);
+    } else {
+        unsigned tls[VOCAB_ATTEMPT_COUNT] = {2, 3, 0, 1};
+        memcpy(order, tls, sizeof order);
+    }
+    char url[192];
+    int status = -1;
+    for (unsigned n = 0; n < VOCAB_ATTEMPT_COUNT; ++n) {
+        unsigned i = order[n];
+        const char *base = plan[i].tls ? VOCAB_API_TLS : VOCAB_API_PLAIN;
+        if (snprintf(url, sizeof url, "%s%s", base, path) >= (int)sizeof url) return -1;
+        ESP_LOGI(TAG, "%s%s heap=%u largest=%u rssi=%d", plan[i].tls ? "尝试 HTTPS " : "尝试 HTTP ",
+                 path, (unsigned)esp_get_free_heap_size(),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), xz_wifi_rssi());
+        int64_t started = esp_timer_get_time();
+        status = http_attempt(url, post, plan[i].timeout_ms, plan[i].tls, rx);
+        if (status >= 100) {
+            if (!plan[i].tls && status >= 300 && status < 400) {
+                // Cloudflare-style redirect to HTTPS: information, not an error.
+                // Log where it points and jump straight to the TLS attempts.
+                ESP_LOGW(TAG, "HTTP 被重定向到 %s", rx->location[0] ? rx->location : "(无 Location 头)");
+                while (n + 1 < VOCAB_ATTEMPT_COUNT && !plan[order[n + 1]].tls) ++n;
+                continue;
+            }
+            if (status >= 400)
+                ESP_LOGW(TAG, "通道 %s HTTP %d", plan[i].tls ? "HTTPS" : "HTTP(8443)", status);
+            s_prefer_plain = !plan[i].tls;
+            ESP_LOGI(TAG, "通道 %s 响应 status=%d %lld ms",
+                     plan[i].tls ? "HTTPS" : "HTTP(8443)", status,
+                     (long long)((esp_timer_get_time() - started) / 1000));
+            return status;
+        }
+        // Oversized body is scheme independent, do not spend more timeouts.
+        if (status == -2) return status;
+    }
     return status;
 }
 
@@ -228,14 +373,17 @@ static bool register_device(void) {
     snprintf(request, sizeof request, "{\"device_id\":\"%s\"}", device);
     char body[VOCAB_RAW_BODY_CAP];
     http_rx_t rx = {.body = body, .cap = sizeof body};
-    int status = https_request(VOCAB_API "/device", request, &rx);
+    int status = vocab_request("/device", request, &rx);
     if (status != 200) {
         s_last_error = vocab_error_for(status);
         ESP_LOGW(TAG, "设备注册失败 HTTP %d", status);
         return false;
     }
     cJSON *root = cJSON_Parse(body);
-    if (!root) return false;
+    if (!root) {
+        s_last_error = vocab_parse_error("device 响应");
+        return false;
+    }
     const char *token = json_string(root, "token");
     const char *code = json_string(root, "code");
     bool ok = token && vocab_token_valid(token);
@@ -250,60 +398,91 @@ static bool register_device(void) {
         ESP_LOGI(TAG, "设备注册成功，配对码 %s", s_code);
     }
     cJSON_Delete(root);
-    if (!ok) return false;
+    if (!ok) {
+        s_last_error = VOCAB_ERROR_SERVICE;
+        ESP_LOGW(TAG, "设备注册响应缺少有效 token");
+        return false;
+    }
     return true;
 }
 
+// Streaming parse of the compact (se/sz-filtered) /session body: cJSON only
+// sees the small envelope and then one item object at a time, so a 20-word day
+// costs a few hundred bytes of transient tree instead of a full copy of the
+// response. Returns 0 on success, -1 on a service/format error and -2 when an
+// allocation failed (the page shows a distinct 内存不足 hint for -2).
+#define VOCAB_ENVELOPE_CAP 512
+#define VOCAB_ITEM_JSON_CAP 640
 static int parse_session(const char *body, vocab_item_t **out_items, uint16_t *out_count,
                          uint16_t *out_total, uint16_t *out_done, char *out_date,
                          size_t date_cap) {
-    cJSON *root = cJSON_Parse(body);
-    if (!root) return -1;
+    char envelope[VOCAB_ENVELOPE_CAP];
+    if (!vocab_json_envelope(body, envelope, sizeof envelope)) {
+        ESP_LOGW(TAG, "session 响应格式异常（缺少 items 数组或 envelope 过大）");
+        return -1;
+    }
+    cJSON *root = cJSON_Parse(envelope);
+    if (!root) return heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) < 4096 ? -2 : -1;
     int total = json_int(root, "total", 0);
     int done = json_int(root, "done", 0);
     const char *date = json_string(root, "date");
-    const cJSON *array = json_object(root, "items");
-    if (!cJSON_IsArray(array)) {
-        cJSON_Delete(root);
-        return -1;
-    }
-    int reported = cJSON_GetArraySize(array);
-    int count = reported > XZ_VOCAB_MAX_ITEMS ? XZ_VOCAB_MAX_ITEMS : reported;
-    vocab_item_t *items = count > 0 ? calloc((size_t)count, sizeof *items) : NULL;
-    if (count > 0 && !items) {
-        cJSON_Delete(root);
-        return -1;
-    }
-    uint16_t used = 0;
-    for (int i = 0; i < count; ++i) {
-        const cJSON *element = cJSON_GetArrayItem(array, i);
-        if (!cJSON_IsObject(element)) continue;
-        vocab_item_t *item = &items[used];
-        int id = json_int(element, "i", -1);
-        if (id < 0 || id > 0xFFFF) continue;
-        const char *word = json_string(element, "w");
-        if (!word) continue;
-        vocab_ascii_copy(item->w, sizeof item->w, word);
-        if (!item->w[0]) continue;
-        item->i = (uint16_t)id;
-        vocab_phonetic_ascii(json_string(element, "p"), item->p, sizeof item->p);
-        vocab_utf8_copy(item->t, sizeof item->t, json_string(element, "t"), sizeof item->t - 1);
-        ++used;
-    }
-    if (date && date_cap) {
-        size_t n = strlen(date);
-        if (n >= date_cap) n = date_cap - 1;
-        memcpy(out_date, date, n);
+    if (out_date && date_cap) {
+        size_t n = 0;
+        if (date) {
+            n = strlen(date);
+            if (n >= date_cap) n = date_cap - 1;
+            memcpy(out_date, date, n);
+        }
         out_date[n] = '\0';
     }
     cJSON_Delete(root);
-    if (count > 0 && used == 0) {
+
+    unsigned reported = vocab_json_items_count(body);
+    unsigned count = reported > XZ_VOCAB_MAX_ITEMS ? XZ_VOCAB_MAX_ITEMS : reported;
+    vocab_item_t *items = count ? calloc(count, sizeof *items) : NULL;
+    if (count && !items) return -2;
+    vocab_json_items_t iter;
+    if (!vocab_json_items_begin(body, &iter)) {
         free(items);
-        return -1;                       // server items unusable: treat as failure
+        return -1;
+    }
+    char element[VOCAB_ITEM_JSON_CAP];
+    uint16_t used = 0;
+    for (unsigned parsed_items = 0; parsed_items < count; ++parsed_items) {
+        if (!vocab_json_items_next(&iter, element, sizeof element)) {
+            free(items);
+            return -1;                 // truncated/unbalanced items array
+        }
+        cJSON *item = cJSON_Parse(element);
+        if (!item) {
+            free(items);
+            return heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) < 2048 ? -2 : -1;
+        }
+        int id = json_int(item, "i", -1);
+        const char *word = id >= 0 && id <= 0xFFFF ? json_string(item, "w") : NULL;
+        if (word) {
+            vocab_item_t *dst = &items[used];
+            vocab_ascii_copy(dst->w, sizeof dst->w, word);
+            if (dst->w[0]) {
+                dst->i = (uint16_t)id;
+                vocab_phonetic_ascii(json_string(item, "p"), dst->p, sizeof dst->p);
+                vocab_utf8_copy(dst->t, sizeof dst->t, json_string(item, "t"),
+                                sizeof dst->t - 1);
+                ++used;
+            }
+        }
+        cJSON_Delete(item);
+    }
+    if (count && !used) {
+        free(items);
+        return -1;                     // server items unusable: treat as failure
     }
     *out_items = used ? items : NULL;
     *out_count = used;
-    *out_total = (uint16_t)(total > 0 && total <= 0xFFFF ? total : used);
+    uint16_t shown_total = 0;
+    if (used) shown_total = (uint16_t)(total > 0 && total <= 0xFFFF ? total : used);
+    if (reported > count && shown_total > used) shown_total = used;
+    *out_total = shown_total;
     *out_done = (uint16_t)(done > 0 && done <= 0xFFFF ? done : 0);
     return 0;
 }
@@ -316,16 +495,15 @@ static void fetch_session(void) {
     }
     char *body = malloc(VOCAB_JSON_FILTER_CAP);
     if (!body) {
-        ESP_LOGW(TAG, "单词数据缓冲分配失败");
-        post_error(VOCAB_ERROR_SERVICE);
+        post_error(vocab_memory_error("session 缓冲"));
         return;
     }
     vocab_json_filter_t filter;
     vocab_json_filter_init(&filter, body, VOCAB_JSON_FILTER_CAP);
-    char url[160];
-    snprintf(url, sizeof url, VOCAB_API "/session?token=%s", s_token);
+    char path[96];
+    snprintf(path, sizeof path, "/session?token=%s", s_token);
     http_rx_t rx = {.filter = &filter};
-    int status = https_request(url, NULL, &rx);
+    int status = vocab_request(path, NULL, &rx);
     bool complete = vocab_json_filter_complete(&filter);
     if (status == 401 || status == 403) {
         free(body);
@@ -339,8 +517,13 @@ static void fetch_session(void) {
     }
     if (status != 200 || !complete) {
         free(body);
-        ESP_LOGW(TAG, "取词失败 HTTP %d", status);
-        post_error(vocab_error_for(status));
+        if (status == 200) {
+            ESP_LOGW(TAG, "session 响应不完整/超出缓冲");
+            post_error(VOCAB_ERROR_SERVICE);
+        } else {
+            ESP_LOGW(TAG, "取词失败 status=%d", status);
+            post_error(vocab_error_for(status));
+        }
         return;
     }
     vocab_item_t *items = NULL;
@@ -348,6 +531,10 @@ static void fetch_session(void) {
     char date[12] = {0};
     int parsed = parse_session(body, &items, &count, &total, &done, date, sizeof date);
     free(body);
+    if (parsed == -2) {
+        post_error(VOCAB_ERROR_MEMORY);
+        return;
+    }
     if (parsed != 0) {
         post_error(VOCAB_ERROR_SERVICE);
         return;
@@ -362,29 +549,28 @@ static void submit_grade(uint16_t item, uint8_t grade) {
     char request[144];
     snprintf(request, sizeof request, "{\"token\":\"%s\",\"i\":%u,\"g\":%u}", s_token,
              (unsigned)item, (unsigned)grade);
-    // One retry covers a transient TLS/socket error. A 4xx is the server
-    // rejecting the rating, so it is not repeated.
-    for (unsigned attempt = 0; attempt < 2; ++attempt) {
-        char body[VOCAB_RAW_BODY_CAP];
-        http_rx_t rx = {.body = body, .cap = sizeof body};
-        int status = https_request(VOCAB_API "/grade", request, &rx);
-        if (status == 200) {
-            cJSON *root = cJSON_Parse(body);
-            if (root) {
-                int done = json_int(root, "done", -1);
-                int total = json_int(root, "total", -1);
-                cJSON_Delete(root);
-                if (done >= 0 && total >= 0)
-                    post_graded((uint16_t)(done > 0xFFFF ? 0xFFFF : done),
-                                (uint16_t)(total > 0xFFFF ? 0xFFFF : total));
-            }
-            return;
+    // The attempt plan already retries both schemes, so no extra outer retry is
+    // needed. A 4xx is the server rejecting the rating and is not retried.
+    char body[VOCAB_RAW_BODY_CAP];
+    http_rx_t rx = {.body = body, .cap = sizeof body};
+    int status = vocab_request("/grade", request, &rx);
+    if (status == 200) {
+        cJSON *root = cJSON_Parse(body);
+        if (root) {
+            int done = json_int(root, "done", -1);
+            int total = json_int(root, "total", -1);
+            cJSON_Delete(root);
+            if (done >= 0 && total >= 0)
+                post_graded((uint16_t)(done > 0xFFFF ? 0xFFFF : done),
+                            (uint16_t)(total > 0xFFFF ? 0xFFFF : total));
+        } else {
+            (void)vocab_parse_error("grade 响应");   // log only: the page already advanced
         }
-        if (status >= 400 && status < 500) {
-            ESP_LOGW(TAG, "评分被拒绝 i=%u g=%u HTTP %d", item, grade, status);
-            return;
-        }
-        if (attempt == 0) vTaskDelay(pdMS_TO_TICKS(300));
+        return;
+    }
+    if (status >= 400 && status < 500) {
+        ESP_LOGW(TAG, "评分被拒绝 i=%u g=%u HTTP %d", item, grade, status);
+        return;
     }
     // The word was already shown as learned locally; the server will offer it
     // again on a later session. Nothing on the page depends on this POST.
@@ -423,19 +609,64 @@ static void worker_continue(void) {
     fetch_session();
 }
 
+static void run_fetch_command(uint8_t kind) {
+    vocab_wait_network();
+    s_deferred_error = 0;
+    s_defer_network_error = true;
+    if (kind == CMD_CONTINUE) worker_continue();
+    else worker_fetch();
+    s_defer_network_error = false;
+    // One internal retry for a network-class failure: the page keeps showing
+    // "加载中…" instead of making the user press 确定.
+    if (s_deferred_error == VOCAB_ERROR_NETWORK && !atomic_load(&s_cancelled)) {
+        s_deferred_error = 0;
+        ESP_LOGW(TAG, "网络失败，%u ms 后自动重试一次", (unsigned)VOCAB_RETRY_DELAY_MS);
+        vTaskDelay(pdMS_TO_TICKS(VOCAB_RETRY_DELAY_MS));
+        if (!atomic_load(&s_cancelled)) {
+            vocab_wait_network();
+            s_defer_network_error = true;
+            if (kind == CMD_CONTINUE) worker_continue();
+            else worker_fetch();
+            s_defer_network_error = false;
+        }
+    }
+    if (s_deferred_error) {
+        uint8_t error = s_deferred_error;
+        s_deferred_error = 0;
+        post_error(error);
+    }
+    if (atomic_load(&s_cancelled)) atomic_store(&s_retire, true);
+}
+
 static void vocab_task(void *arg) {
     (void)arg;
     vocab_cmd_t command;
     vocab_grade_cmd_t grade;
     for (;;) {
+        // After the page closed, retire so the task stack goes back to the voice
+        // side. A command that arrived meanwhile (page reopened) keeps it alive.
+        if (atomic_load(&s_retire)) {
+            vocab_cmd_t pending;
+            if (xQueuePeek(s_ctrl, &pending, 0) == pdTRUE && pending.kind != CMD_STOP) {
+                atomic_store(&s_retire, false);
+            } else {
+                s_task = NULL;
+                vTaskDelete(NULL);
+            }
+        }
         if (xQueueReceive(s_ctrl, &command, 0) == pdTRUE) {
+            if (command.kind == CMD_STOP) continue;
             if (atomic_load(&s_cancelled)) continue;
-            if (command.kind == CMD_CONTINUE) worker_continue();
-            else worker_fetch();
+            atomic_store(&s_busy, true);
+            run_fetch_command(command.kind);
+            atomic_store(&s_busy, false);
             continue;
         }
         if (xQueueReceive(s_grades, &grade, pdMS_TO_TICKS(50)) == pdTRUE) {
+            atomic_store(&s_busy, true);
             submit_grade(grade.item, grade.grade);
+            atomic_store(&s_busy, false);
+            if (atomic_load(&s_cancelled)) atomic_store(&s_retire, true);
             continue;
         }
     }
@@ -443,10 +674,13 @@ static void vocab_task(void *arg) {
 
 static bool ensure_worker(void) {
     if (s_task) return true;
-    s_ctrl = xQueueCreate(VOCAB_CTRL_DEPTH, sizeof(vocab_cmd_t));
-    s_grades = xQueueCreate(VOCAB_GRADE_DEPTH, sizeof(vocab_grade_cmd_t));
-    s_events = xQueueCreate(VOCAB_EVENT_DEPTH, sizeof(xz_vocab_event_t));
-    if (!s_ctrl || !s_grades || !s_events) goto failed;
+    // Queues survive a retired worker; only the task/stack is recreated.
+    if (!s_ctrl) {
+        s_ctrl = xQueueCreate(VOCAB_CTRL_DEPTH, sizeof(vocab_cmd_t));
+        s_grades = xQueueCreate(VOCAB_GRADE_DEPTH, sizeof(vocab_grade_cmd_t));
+        s_events = xQueueCreate(VOCAB_EVENT_DEPTH, sizeof(xz_vocab_event_t));
+        if (!s_ctrl || !s_grades || !s_events) goto failed;
+    }
     if (xTaskCreate(vocab_task, "vocab", VOCAB_TASK_STACK, NULL, VOCAB_TASK_PRIORITY, &s_task) !=
         pdPASS) {
         s_task = NULL;
@@ -461,22 +695,25 @@ failed:
     return false;
 }
 
-bool xz_vocab_fetch(void) {
+static bool vocab_send_command(uint8_t kind) {
     if (!ensure_worker()) return false;
     atomic_store(&s_cancelled, false);
-    vocab_cmd_t command = {.kind = CMD_FETCH};
-    return xQueueSend(s_ctrl, &command, 0) == pdTRUE;
+    vocab_cmd_t command = {.kind = kind};
+    if (xQueueSend(s_ctrl, &command, 0) != pdTRUE) return false;
+    // The worker may have decided to retire just as the command was queued; a
+    // fresh worker then drains the still-pending command, so let it settle and
+    // recreate the task if it is gone.
+    vTaskDelay(1);
+    if (!s_task) (void)ensure_worker();
+    return true;
 }
 
-bool xz_vocab_continue(void) {
-    if (!ensure_worker()) return false;
-    atomic_store(&s_cancelled, false);
-    vocab_cmd_t command = {.kind = CMD_CONTINUE};
-    return xQueueSend(s_ctrl, &command, 0) == pdTRUE;
-}
+bool xz_vocab_fetch(void) { return vocab_send_command(CMD_FETCH); }
+
+bool xz_vocab_continue(void) { return vocab_send_command(CMD_CONTINUE); }
 
 bool xz_vocab_grade(uint16_t item, uint8_t grade) {
-    if (!s_task) return false;
+    if (!s_task || !s_grades) return false;
     vocab_grade_cmd_t command = {.item = item, .grade = grade};
     return xQueueSend(s_grades, &command, 0) == pdTRUE;
 }
@@ -488,7 +725,18 @@ bool xz_vocab_poll(xz_vocab_event_t *event) {
 
 void xz_vocab_cancel(void) {
     atomic_store(&s_cancelled, true);
+    // Drop not-yet-sent ratings: the page is gone, the words will be offered
+    // again, and the worker must be able to retire immediately.
+    if (s_grades) xQueueReset(s_grades);
     xz_vocab_event_t event;
     while (s_events && xQueueReceive(s_events, &event, 0) == pdTRUE)
         if (event.kind == XZ_VOCAB_EVENT_READY) free(event.items);
+    // Ask the worker to retire as soon as it is idle (no-op if absent). If a
+    // request is in flight it finishes, then the own-loop retire check frees the
+    // task stack; the STOP command wakes an idle worker blocked in the queue.
+    atomic_store(&s_retire, true);
+    if (s_ctrl) {
+        vocab_cmd_t stop = {.kind = CMD_STOP};
+        (void)xQueueSend(s_ctrl, &stop, 0);
+    }
 }

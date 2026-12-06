@@ -10,7 +10,7 @@
 
 static bool fake_xz_running, fake_xz_fault;
 static xz_phase_t fake_xz_phase = XZ_READY;
-static unsigned xz_closes, voice_opened_calls, xz_key_count[UI_PLAY_UP_HOLD+1];
+static unsigned xz_closes, voice_opened_calls, xz_key_count[UI_PLAY_DOWN_HOLD+1];
 static bool forced_setup;
 static unsigned setup_button_presses;
 void xiaozhi_begin_setup(void){++setup_button_presses;}
@@ -101,7 +101,7 @@ bool xz_vocab_poll(xz_vocab_event_t *event) {
 }
 void xz_vocab_cancel(void) { assert(lock_depth()); ++vocab_cancels; }
 void xz_vocab_items_free(vocab_item_t *items) { vocab_freed_items = items; free(items); }
-ui_xz_action_t ui_xiaozhi_key(ui_play_key_t k,unsigned *n) { assert((unsigned)k<=UI_PLAY_UP_HOLD);xz_key_count[k]++;*n=setting_value;return k == UI_PLAY_BACK ? UI_XZ_EXIT : k == UI_PLAY_OK || k == UI_PLAY_UP_HOLD ? next_xz_action : UI_XZ_NONE; }
+ui_xz_action_t ui_xiaozhi_key(ui_play_key_t k,unsigned *n) { assert((unsigned)k<=UI_PLAY_DOWN_HOLD);xz_key_count[k]++;*n=setting_value;return k == UI_PLAY_BACK ? UI_XZ_EXIT : k == UI_PLAY_OK || k == UI_PLAY_UP_HOLD || k == UI_PLAY_DOWN_HOLD ? next_xz_action : UI_XZ_NONE; }
 
 struct fake_queue { unsigned capacity, item_size, count; unsigned char data[16 * sizeof(play_event_t)]; };
 static uint64_t fake_ms;
@@ -263,7 +263,9 @@ static hal_identity_t fake_identity = {.api = &identity_api};
 static void reset_app(void) {
     next_xz_action=UI_XZ_NONE;xz_interrupts=volume_changes=mode_changes=0;setting_saved=true;reported_saved=false;
     fake_xz_running=fake_xz_fault=false; xz_closes=0; xz_restart=xz_leaving=false;
+
     fake_card_active=false; card_opens=card_closes=0;
+    memset(xz_overlay_press, 0, sizeof xz_overlay_press);
     fake_vocab_active=false; vocab_opens=vocab_closes=vocab_fetches=vocab_continues=vocab_cancels=0;
     vocab_grades=0; vocab_events=0; vocab_shown_items=vocab_freed_items=NULL;
     fake_vocab_result=(ui_vocab_result_t){0}; memset(&fake_vocab_event,0,sizeof fake_vocab_event);
@@ -672,21 +674,23 @@ static void vocab_overlay_navigation(void) {
     key(fake_ms, 2, HAL_BTN_PRESS);
     assert(!fake_vocab_active && !vocab_opens);
     key(fake_ms+60, 2, HAL_BTN_RELEASE);
+    // 背单词打开后直接发起取词（小智保持运行，不再暂停）。
     assert(fake_vocab_active && vocab_opens==1 && vocab_fetches==1);
+    assert(!xz_stop_requests && !xz_restart && fake_xz_running);
     // Ratings are forwarded with the server item id and grade, and never reach
     // menu navigation or the voice session.
     memset(xz_key_count, 0, sizeof xz_key_count);
     fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_GRADE, .item=42, .grade=4};
-    key(fake_ms+120, 0, HAL_BTN_PRESS);            // UP = Easy
+    key(fake_ms+120, 0, HAL_BTN_PRESS);            // UP
     assert(vocab_grades==1 && vocab_grade_item[0]==42 && vocab_grade_value[0]==4);
     assert(!xz_key_count[UI_PLAY_UP]);
     fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_GRADE, .item=43, .grade=3};
-    key(fake_ms+160, 2, HAL_BTN_PRESS); key(fake_ms+220, 2, HAL_BTN_RELEASE);   // OK = Good
+    key(fake_ms+160, 2, HAL_BTN_PRESS); key(fake_ms+220, 2, HAL_BTN_RELEASE);   // OK
     assert(vocab_grades==2 && vocab_grade_item[1]==43 && vocab_grade_value[1]==3);
     fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_GRADE, .item=44, .grade=1};
-    key(fake_ms+260, 1, HAL_BTN_PRESS);            // DOWN = Again
+    key(fake_ms+260, 1, HAL_BTN_PRESS);            // DOWN
     assert(vocab_grades==3 && vocab_grade_item[2]==44 && vocab_grade_value[2]==1);
-    assert(!xz_key_count[UI_PLAY_DOWN] && !xz_stop_requests && !xz_restart && fake_xz_running);
+    assert(!xz_key_count[UI_PLAY_DOWN] && !xz_stop_requests && !xz_restart);
     // Retry and pairing-continue actions call the client, not the menu.
     fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_RETRY};
     key(fake_ms+320, 2, HAL_BTN_PRESS); key(fake_ms+380, 2, HAL_BTN_RELEASE);
@@ -699,6 +703,7 @@ static void vocab_overlay_navigation(void) {
     memset(xz_key_count, 0, sizeof xz_key_count);
     key(fake_ms+520, 2, HAL_BTN_PRESS); key(fake_ms+1000, 2, HAL_BTN_LONG);
     assert(!fake_vocab_active && vocab_closes==1 && vocab_cancels==1 && !xz_key_count[UI_PLAY_BACK]);
+    assert(!xz_stop_requests && !xz_restart && fake_xz_running);   // 语音不受影响
     // A READY event that raced with closing is freed, not applied or leaked.
     vocab_events=1; memset(&fake_vocab_event,0,sizeof fake_vocab_event);
     fake_vocab_event.kind = XZ_VOCAB_EVENT_READY;
@@ -714,6 +719,46 @@ static void vocab_overlay_navigation(void) {
     xz_leaving = true; xz_restart = false; fake_xz_running = false; pump();
     assert(!fake_vocab_active && vocab_closes==2 && vocab_cancels==2 && xz_closes>=1);
     assert(!xz_leaving && atomic_load(&active)!=UI_PLAY_XIAOZHI);
+}
+static void chat_hold_shortcuts(void) {
+    reset_app(); child_exited(NULL); pump(); assert(launch(UI_PLAY_XIAOZHI)); pump();
+    assert(fake_xz_running && atomic_load(&active)==UI_PLAY_XIAOZHI);
+    // 对话页长按上键直接打开名片（与菜单“名片”同一动作/持锁路径）。
+    next_xz_action = UI_XZ_CARD;
+    key(fake_ms, 0, HAL_BTN_PRESS);
+    assert(!fake_card_active && card_opens==0);
+    key(fake_ms+900, 0, HAL_BTN_LONG);
+    assert(fake_card_active && card_opens==1);
+    key(fake_ms+960, 0, HAL_BTN_RELEASE);
+    assert(fake_card_active && card_opens==1);        // release does not re-trigger
+    // 在名片上按下上键=关闭；同一按住的 LONG 被吞，不会立刻重开。
+    key(fake_ms+1000, 0, HAL_BTN_PRESS);
+    assert(!fake_card_active && card_closes==1);
+    key(fake_ms+1900, 0, HAL_BTN_LONG);
+    assert(!fake_card_active && card_opens==1);
+    // 对话页长按下键直接打开背单词；打开即取词（小智保持运行）。
+    next_xz_action = UI_XZ_VOCAB;
+    key(fake_ms+2000, 1, HAL_BTN_PRESS);
+    assert(!fake_vocab_active && vocab_opens==0);
+    key(fake_ms+2900, 1, HAL_BTN_LONG);
+    assert(fake_vocab_active && vocab_opens==1 && vocab_fetches==1);
+    assert(!xz_stop_requests && fake_xz_running);
+    // 背单词页里方向键按住产生的 LONG 不会重复评分或误退出。
+    fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_GRADE, .item=7, .grade=4};
+    key(fake_ms+3000, 0, HAL_BTN_PRESS);
+    assert(vocab_grades==1 && vocab_grade_item[0]==7 && vocab_grade_value[0]==4);
+    key(fake_ms+3900, 0, HAL_BTN_LONG);
+    assert(fake_vocab_active && vocab_grades==1 && vocab_closes==0);
+    // 长按确定退出背单词；语音一直保持运行，不发 stop/start。
+    fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_EXIT};
+    key(fake_ms+4000, 2, HAL_BTN_PRESS); key(fake_ms+4480, 2, HAL_BTN_LONG); pump();
+    assert(!fake_vocab_active && vocab_closes==1 && vocab_cancels==1);
+    assert(!xz_stop_requests && !xz_restart && fake_xz_running);
+    // 回到对话页后短按上键仍只是普通 UP，不会打开覆盖层。
+    next_xz_action = UI_XZ_CARD;
+    memset(xz_key_count, 0, sizeof xz_key_count);
+    key(fake_ms+5000, 0, HAL_BTN_PRESS); key(fake_ms+5040, 0, HAL_BTN_RELEASE);
+    assert(!fake_card_active && card_opens==1 && xz_key_count[UI_PLAY_UP]==1);
 }
 static void voice_settings_and_button_interruption(void) {
     reset_app();child_exited(NULL);pump();assert(launch(UI_PLAY_XIAOZHI));pump();
@@ -966,6 +1011,7 @@ int main(int argc, char **argv) {
         {"voice_navigation_fires_on_press_and_release", voice_navigation_fires_on_press_and_release},
 {"card_overlay_navigation", card_overlay_navigation},
         {"vocab_overlay_navigation", vocab_overlay_navigation},
+        {"chat_hold_shortcuts", chat_hold_shortcuts},
         {"idle_has_no_background_audio_or_draw", idle_has_no_background_audio_or_draw},
         {"answer_audio_failure_and_timeout", answer_audio_failure_and_timeout},
         {"answer_cancellation_and_sleep", answer_cancellation_and_sleep},

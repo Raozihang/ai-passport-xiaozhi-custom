@@ -1,6 +1,16 @@
 #include "services/vocab_wire.h"
 #include <string.h>
 
+void vocab_attempt_plan(vocab_attempt_t plan[VOCAB_ATTEMPT_COUNT]) {
+    // Primary channel is the direct origin IP on its own plain-HTTP port 8443
+    // (fast and independent of Cloudflare's port-80 policy); HTTPS domain is the
+    // only fallback. A 3xx on the plain channel switches to HTTPS immediately.
+    static const vocab_attempt_t attempts[VOCAB_ATTEMPT_COUNT] = {
+        {false, 4000}, {false, 4000}, {true, 15000}, {true, 15000},
+    };
+    memcpy(plan, attempts, sizeof attempts);
+}
+
 void vocab_mac_string(const uint8_t mac[6], char out[18]) {
     static const char hex[] = "0123456789abcdef";
     for (unsigned i = 0; i < 6; ++i) {
@@ -11,14 +21,20 @@ void vocab_mac_string(const uint8_t mac[6], char out[18]) {
     out[17] = '\0';
 }
 
+// The service currently issues 48-character hex tokens (secrets.token_hex(24))
+// but an earlier deployment issued 43-character unpadded base64url tokens, so
+// accept the full URL-safe alphabet [A-Za-z0-9_-] with a sane length bound.
+// The token goes into a query string verbatim, so anything outside that
+// alphabet (spaces, '+', '/', '=', control bytes) is rejected.
 bool vocab_token_valid(const char *token) {
     if (!token || !token[0])
         return false;
     size_t n = 0;
     for (; token[n]; ++n) {
-        char c = token[n];
-        bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-        if (!hex || n >= 64)
+        unsigned char c = (unsigned char)token[n];
+        bool url_safe = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+                        (c >= 'A' && c <= 'Z') || c == '-' || c == '_';
+        if (!url_safe || n >= 64)
             return false;
     }
     return n >= 8;
@@ -291,3 +307,149 @@ bool vocab_json_filter_complete(const vocab_json_filter_t *f) {
 
 const char *vocab_json_filter_data(const vocab_json_filter_t *f) { return f->out; }
 size_t vocab_json_filter_size(const vocab_json_filter_t *f) { return f->len; }
+
+// ---- random access into the compact /session body -------------------------
+// The 20-word envelope+items body is parsed as: small envelope JSON via cJSON,
+// then each item object copied out and cJSON-parsed on its own. That keeps the
+// biggest transient cJSON tree at a single item (hundreds of bytes) instead of
+// the whole response, which matters on a C3 without PSRAM.
+
+static const char *json_skip_ws(const char *p) {
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+    return p;
+}
+
+// p points at the opening quote; returns the position just past the closing
+// quote (the NUL on an unterminated string).
+static const char *json_skip_string(const char *p) {
+    if (*p != '"') return p;
+    ++p;
+    while (*p) {
+        if (*p == '\\') {
+            if (!p[1]) return p + 1;
+            p += 2;
+            continue;
+        }
+        if (*p == '"') return p + 1;
+        ++p;
+    }
+    return p;
+}
+
+static bool json_is_items_key(const char *start, const char *after) {
+    return after > start && (size_t)(after - start) == 7 && !memcmp(start, "\"items\"", 7);
+}
+
+// Find the top-level "items" array of a JSON object. open points at '[', close
+// at the matching ']'.
+static bool json_find_items(const char *json, const char **open, const char **close) {
+    if (!json || !open || !close) return false;
+    const char *p = json_skip_ws(json);
+    if (*p != '{') return false;
+    int depth = 0;
+    while (*p) {
+        char c = *p;
+        if (c == '"') {
+            const char *after = json_skip_string(p);
+            if (depth == 1 && json_is_items_key(p, after)) {
+                const char *colon = json_skip_ws(after);
+                if (*colon == ':') {
+                    const char *array = json_skip_ws(colon + 1);
+                    if (*array == '[') {
+                        int nested = 0;
+                        for (const char *r = array; *r;) {
+                            if (*r == '"') {
+                                r = json_skip_string(r);
+                                continue;
+                            }
+                            if (*r == '[') ++nested;
+                            else if (*r == ']') {
+                                if (--nested == 0) {
+                                    *open = array;
+                                    *close = r;
+                                    return true;
+                                }
+                            }
+                            ++r;
+                        }
+                        return false;       // unbalanced array
+                    }
+                }
+            }
+            p = after;
+            continue;
+        }
+        if (c == '{' || c == '[') ++depth;
+        else if (c == '}' || c == ']') {
+            if (--depth <= 0) return false;
+        }
+        ++p;
+    }
+    return false;
+}
+
+bool vocab_json_items_begin(const char *json, vocab_json_items_t *items) {
+    const char *open, *close;
+    if (!items || !json_find_items(json, &open, &close)) return false;
+    items->cursor = open + 1;
+    items->end = close;
+    return true;
+}
+
+bool vocab_json_items_next(vocab_json_items_t *items, char *out, size_t cap) {
+    if (!items || !items->cursor || items->cursor >= items->end) return false;
+    const char *p = json_skip_ws(items->cursor);
+    while (p < items->end && *p == ',') p = json_skip_ws(p + 1);
+    if (p >= items->end || *p == ']') {
+        items->cursor = items->end;
+        return false;
+    }
+    if (*p != '{') return false;          // contract: every item is an object
+    const char *start = p;
+    int depth = 0;
+    while (p < items->end) {
+        if (*p == '"') {
+            const char *after = json_skip_string(p);
+            if (after > items->end) return false;
+            p = after;
+            continue;
+        }
+        if (*p == '{') ++depth;
+        else if (*p == '}') {
+            if (--depth == 0) {
+                ++p;
+                size_t len = (size_t)(p - start);
+                if (out) {
+                    if (len + 1 > cap) return false;
+                    memcpy(out, start, len);
+                    out[len] = '\0';
+                }
+                items->cursor = p;
+                return true;
+            }
+        }
+        ++p;
+    }
+    return false;
+}
+
+unsigned vocab_json_items_count(const char *json) {
+    vocab_json_items_t items;
+    if (!vocab_json_items_begin(json, &items)) return 0;
+    unsigned count = 0;
+    while (vocab_json_items_next(&items, NULL, 0)) ++count;
+    return count;
+}
+
+bool vocab_json_envelope(const char *json, char *out, size_t cap) {
+    const char *open, *close;
+    if (!out || !json_find_items(json, &open, &close)) return false;
+    size_t head = (size_t)(open - json) + 1;      // through '['
+    const char *tail = close + 1;                 // after the array's ']'
+    size_t tail_len = strlen(tail);
+    if (head + 1 + tail_len + 1 > cap) return false;
+    memcpy(out, json, head);
+    out[head] = ']';
+    memcpy(out + head + 1, tail, tail_len + 1);
+    return true;
+}

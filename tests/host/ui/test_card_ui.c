@@ -20,7 +20,7 @@
 #define CARD_FOOT   0x8891B0
 #define GLOW_TOP    0x1F1E48
 #define GLOW_BOTTOM 0x163645
-#define AVATAR_SIZE 72
+#define AVATAR_SIZE 56
 #define QR_SIZE     129
 #define PANEL_SIZE  147
 
@@ -125,12 +125,24 @@ static void check_page(lv_obj_t *home) {
             panel = child;
     }
     assert(panel);
-    assert(lv_obj_get_x(panel) == 46 && lv_obj_get_y(panel) == 136);
+    assert(lv_obj_get_x(panel) == 46 && lv_obj_get_y(panel) == 130);
     assert(lv_color_eq(lv_obj_get_style_bg_color(panel, LV_PART_MAIN), lv_color_hex(0xFFFFFF)));
     assert(lv_obj_get_style_bg_opa(panel, LV_PART_MAIN) == 15);
     assert(lv_obj_get_style_border_width(panel, LV_PART_MAIN) == 1);
     assert(lv_obj_get_style_border_side(panel, LV_PART_MAIN) == LV_BORDER_SIDE_TOP);
     assert(lv_obj_get_style_radius(panel, LV_PART_MAIN) == 16);
+
+    // Avatar ring follows the 56 px avatar: 60x60 with a 2 px, 28 % white edge.
+    lv_obj_t *ring = NULL;
+    for (unsigned i = 0; i < lv_obj_get_child_count(screen); ++i) {
+        lv_obj_t *child = lv_obj_get_child(screen, (int32_t)i);
+        if (lv_obj_get_width(child) == AVATAR_SIZE + 4 && lv_obj_get_height(child) == AVATAR_SIZE + 4)
+            ring = child;
+    }
+    assert(ring);
+    assert(lv_obj_get_x(ring) == 90 && lv_obj_get_y(ring) == 6);
+    assert(lv_obj_get_style_border_width(ring, LV_PART_MAIN) == 2);
+    assert(lv_obj_get_style_border_opa(ring, LV_PART_MAIN) == 71);
 
     // The two bitmap assets are Flash constants with the expected LVGL 9 format.
     lv_obj_t *images[2];
@@ -152,22 +164,27 @@ static void check_page(lv_obj_t *home) {
     assert(avatar_src->header.stride == AVATAR_SIZE * 2);
     assert(avatar_src->data_size == AVATAR_SIZE * AVATAR_SIZE * 3);
     const lv_image_dsc_t *qr_src = lv_image_get_src(qr);
-    assert(qr_src->header.cf == LV_COLOR_FORMAT_RGB565);
+    assert(qr_src->header.cf == LV_COLOR_FORMAT_I1);
     assert(qr_src->header.w == QR_SIZE && qr_src->header.h == QR_SIZE);
-    assert(qr_src->header.stride == QR_SIZE * 2);
-    assert(qr_src->data_size == QR_SIZE * QR_SIZE * 2);
+    assert(qr_src->header.stride == (QR_SIZE + 7) / 8);
+    assert(qr_src->data_size == 2 * 4 + (uint32_t)((QR_SIZE + 7) / 8) * QR_SIZE);
+    // LVGL 9.5 reads the indexed palette from the START of `data` for variable
+    // images (lv_bin_decoder.c: palette = image->data, bitmap = data + 8).
+    const uint8_t *qr_data = qr_src->data;
+    assert(qr_data[0] == 0xFF && qr_data[1] == 0xFF && qr_data[2] == 0xFF && qr_data[3] == 0xFF &&
+           qr_data[4] == 0x00 && qr_data[5] == 0x00 && qr_data[6] == 0x00 && qr_data[7] == 0xFF);
 
-    check_label(screen, "饶梓航", 77, &ui_font_title, CARD_INK);
+    check_label(screen, "饶梓航", 67, &ui_font_title, CARD_INK);
     assert(lv_obj_get_style_text_letter_space(find_label(screen, "饶梓航"), LV_PART_MAIN) == 2);
-    check_label(screen, "Birmingham University", 101, &ui_font_caption, CARD_MUTED);
-    check_label(screen, "AI & CS", 117, &ui_font_caption, CARD_MUTED);
-    check_label(screen, "微信扫码加我", 293, &ui_font_caption, CARD_FOOT);
+    check_label(screen, "Birmingham University", 91, &ui_font_caption, CARD_MUTED);
+    check_label(screen, "AI & CS", 107, &ui_font_caption, CARD_MUTED);
+    check_label(screen, "微信扫码加我", 288, &ui_font_caption, CARD_FOOT);
 
     lv_area_t avatar_area, qr_area;
     lv_obj_get_coords(avatar, &avatar_area);
     lv_obj_get_coords(qr, &qr_area);
-    assert(avatar_area.x1 == 84 && avatar_area.y1 == 4);
-    assert(qr_area.x1 == 55 && qr_area.y1 == 145);
+    assert(avatar_area.x1 == 92 && avatar_area.y1 == 8);
+    assert(qr_area.x1 == 55 && qr_area.y1 == 139);
     // 129 px QR tile inset 9 px inside the 147 px backdrop, roughly centred.
     assert(qr_area.x2 == 183);
     check_inside(avatar);

@@ -279,10 +279,15 @@ static void check_device_settings(void) {
      assert(lv_color_eq(lv_obj_get_style_bg_color(lv_obj_get_parent(selected),0),lv_color_hex(XZ_UI_ACCENT)));
      assert(!has_text(lv_screen_active(),"小程序/App 装玩法"));
      assert(ui_xiaozhi_key(UI_PLAY_UP_HOLD,&value)==UI_XZ_NONE);
+     assert(ui_xiaozhi_key(UI_PLAY_DOWN_HOLD,&value)==UI_XZ_NONE);
      assert(ui_xiaozhi_key(UI_PLAY_DOWN,&value)==UI_XZ_NONE);
  }
  settle();assert(has_text(lv_screen_active(),"4-8/10   上下选择"));
-#endif ui_xiaozhi_key(UI_PLAY_OK,&value);settle();assert(has_text(lv_screen_active(),"对话"));
+ ui_xiaozhi_key(UI_PLAY_OK,&value);settle();assert(has_text(lv_screen_active(),"对话"));
+ // 对话页（在线待机）长按上/下键直接打开名片/背单词；菜单页长按不误触发（见上）。
+ assert(ui_xiaozhi_key(UI_PLAY_UP_HOLD,&value)==UI_XZ_CARD);
+ assert(ui_xiaozhi_key(UI_PLAY_DOWN_HOLD,&value)==UI_XZ_VOCAB);
+#endif
  ui_xiaozhi_close();
 }
 static void check_theme_failure_hints(void) {
@@ -343,6 +348,7 @@ int main(void){
     assert(ui_xiaozhi_key(UI_PLAY_BACK,&avatar)==UI_XZ_NONE);
     ui_xiaozhi_set_installer_status(XZ_INSTALLER_READY);
     assert(ui_xiaozhi_key(UI_PLAY_UP_HOLD,&avatar)==UI_XZ_NONE);
+    assert(ui_xiaozhi_key(UI_PLAY_DOWN_HOLD,&avatar)==UI_XZ_NONE);
     settle();assert(has_text(lv_screen_active(),"配置网络")&&!has_text(lv_screen_active(),"手机安装玩法"));
 #endif
     assert(ui_xiaozhi_key(UI_PLAY_OK,&avatar)==UI_XZ_BEGIN_SETUP && !label(lv_screen_active(),"菜单"));
@@ -356,6 +362,9 @@ int main(void){
     lv_obj_t *address=label(lv_screen_active(),"192.168.4.1");
     lv_obj_t *wifi=label(lv_screen_active(),"选择或添加 2.4G Wi-Fi");
     assert(prompt&&ssid&&address&&wifi&&!has_text(lv_screen_active(),"等待配网"));
+    // 配网页不接受对话页的长按快捷方式。
+    assert(ui_xiaozhi_key(UI_PLAY_UP_HOLD,&avatar)==UI_XZ_NONE);
+    assert(ui_xiaozhi_key(UI_PLAY_DOWN_HOLD,&avatar)==UI_XZ_NONE);
     assert(lv_obj_get_y(prompt)<70);
     assert(lv_obj_get_style_text_font(ssid,0)==&ui_font_title);
     assert(lv_obj_get_style_text_font(address,0)==&lv_font_montserrat_24);

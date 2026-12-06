@@ -3,14 +3,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// Pure helpers for the vocabulary page's HTTPS API (socializing.rzh.email/vocab/api).
-// Kept in services so the wire format, ASan-clean UTF-8 handling and the JSON
-// example-field filter can be unit-tested natively without ESP-IDF or LVGL.
+// Pure helpers for the vocabulary page's API (socializing.rzh.email/vocab/api).
+// Kept in services so the wire format, UTF-8 handling and the JSON helpers can be
+// unit-tested natively without ESP-IDF or LVGL.
 
 // One word from GET /session. w/p are bounded ASCII, t is UTF-8 Chinese.
 // The page never displays the "se"/"sz" example sentences, so they are dropped
-// before parsing (see vocab_json_filter_*): on a C3 without PSRAM the cJSON
-// tree is the largest transient allocation of the page.
+// before parsing (see vocab_json_filter_*); on a C3 without PSRAM the transient
+// JSON working set is the largest allocation of the page, so the compact body is
+// parsed envelope-first and then item-by-item (vocab_json_items_*).
 #define VOCAB_WORD_BYTES    24
 #define VOCAB_PHONETIC_BYTES 40
 #define VOCAB_GLOSS_BYTES   96
@@ -21,12 +22,30 @@ typedef struct {
     char t[VOCAB_GLOSS_BYTES];           // Chinese gloss, valid UTF-8
 } vocab_item_t;
 
-typedef enum { VOCAB_ERROR_NETWORK = 0, VOCAB_ERROR_SERVICE } vocab_error_t;
+typedef enum {
+    VOCAB_ERROR_NETWORK = 0,             // connect/TLS/DNS/timeout
+    VOCAB_ERROR_SERVICE,                 // HTTP 4xx/5xx, bad JSON, oversize body
+    VOCAB_ERROR_MEMORY,                  // malloc/cJSON allocation failure
+} vocab_error_t;
+
+// One connection attempt of an API request. The primary channel is the direct
+// origin IP on its dedicated plain-HTTP port 8443 (4 s per attempt, no Cloudflare
+// port-80 dependency); a 3xx there means "switch to HTTPS now" and does not wait
+// out the remaining HTTP timeout. The Cloudflare HTTPS domain is the only
+// fallback, with 15 s per attempt for the weak Wi-Fi link.
+typedef struct {
+    bool tls;
+    int timeout_ms;
+} vocab_attempt_t;
+#define VOCAB_ATTEMPT_COUNT 4
+void vocab_attempt_plan(vocab_attempt_t plan[VOCAB_ATTEMPT_COUNT]);
 
 // "aa:bb:cc:dd:ee:ff" (17 chars + NUL). Uses the factory base MAC.
 void vocab_mac_string(const uint8_t mac[6], char out[18]);
 
-// The /device token is a hex string; only that alphabet reaches a URL.
+// The /device token is URL-safe text: [A-Za-z0-9_-], length 8..64. Current
+// servers issue 48-char hex but older ones issued 43-char base64url, so both
+// formats must be accepted; anything else is rejected before it reaches a URL.
 bool vocab_token_valid(const char *token);
 
 // The allowed fonts (LXGW WenKai subsets + GB2312 fallbacks) have no IPA
@@ -65,3 +84,23 @@ bool vocab_json_filter_push(vocab_json_filter_t *filter, const void *data, size_
 bool vocab_json_filter_complete(const vocab_json_filter_t *filter);
 const char *vocab_json_filter_data(const vocab_json_filter_t *filter);
 size_t vocab_json_filter_size(const vocab_json_filter_t *filter);
+
+// Random access into the compact (se/sz-filtered) /session body, so cJSON only
+// ever copies the small envelope or a single item instead of the whole response.
+// Element strings/escapes and nested braces are handled; the caller must already
+// have a complete, filtered body.
+typedef struct {
+    const char *cursor, *end;
+} vocab_json_items_t;
+
+bool vocab_json_items_begin(const char *json, vocab_json_items_t *items);
+// Number of elements in the top-level "items" array (capped iteration is the
+// caller's choice). 0 when the array is absent/empty/malformed.
+unsigned vocab_json_items_count(const char *json);
+// Copy the next array element (a complete {...} object) into out with a NUL
+// terminator. Returns false at the end of the array or when out is too small;
+// out may be NULL to only advance.
+bool vocab_json_items_next(vocab_json_items_t *items, char *out, size_t cap);
+// Copy json with the contents of the top-level "items" array removed
+// ("items":[]), so the small envelope can be cJSON-parsed on its own.
+bool vocab_json_envelope(const char *json, char *out, size_t cap);

@@ -34,7 +34,7 @@ enum {
 
 #define VOCAB_WORD_FONT_MAX 12           // longer words use ui_font_body, not the 24px face
 
-static const char *const HINT_WORD = "上键熟知 · 确定认识 · 下键忘记";
+static const char *const HINT_WORD = "上键熟知 · 下键认识 · 确定忘记";
 
 static struct {
     bool active;
@@ -208,9 +208,18 @@ void ui_vocab_show_error(uint8_t error) {
     set_visible(S.message, true);
     set_visible(S.hint, true);
     lv_obj_set_style_text_font(S.word, &ui_font_title, 0);
-    lv_label_set_text(S.word, error == VOCAB_ERROR_NETWORK ? "需要 Wi-Fi" : "服务暂不可用");
+    const char *title = "服务暂不可用";
+    const char *detail = "稍后重试";
+    if (error == VOCAB_ERROR_NETWORK) {
+        title = "需要 Wi-Fi";
+        detail = "确认 Wi-Fi 正常后按确定重试";
+    } else if (error == VOCAB_ERROR_MEMORY) {
+        title = "内存不足";
+        detail = "稍后重试";
+    }
+    lv_label_set_text(S.word, title);
     lv_obj_set_style_text_color(S.message, lv_color_hex(XZ_UI_ACCENT), 0);
-    lv_label_set_text(S.message, "稍后重试");
+    lv_label_set_text(S.message, detail);
     lv_label_set_text(S.hint, "确定重试 · 长按确定返回");
     S.state = UI_VOCAB_ERROR;
 }
@@ -267,9 +276,11 @@ ui_vocab_result_t ui_vocab_key(ui_play_key_t key) {
     if (!S.active) return none;
     switch (S.state) {
     case UI_VOCAB_WORD:
+        // 上=熟知(Easy 4)，下=认识(Good 3)，确定短按=忘记(Again 1)。
+        // 长按确定在 app_plays 里转成 UI_PLAY_BACK，只退出、绝不评分。
         if (key == UI_PLAY_UP) return grade_word(4);
-        if (key == UI_PLAY_OK) return grade_word(3);
-        if (key == UI_PLAY_DOWN) return grade_word(1);
+        if (key == UI_PLAY_DOWN) return grade_word(3);
+        if (key == UI_PLAY_OK) return grade_word(1);
         if (key == UI_PLAY_BACK) return exit_page();
         return none;
     case UI_VOCAB_DONE:

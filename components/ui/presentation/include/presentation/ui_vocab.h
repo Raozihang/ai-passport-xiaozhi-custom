@@ -54,9 +54,9 @@ void ui_vocab_show_items(vocab_item_t *items, uint16_t count, uint16_t total, ui
 void ui_vocab_show_error(uint8_t error);                 // vocab_error_t
 void ui_vocab_grade_result(uint16_t done, uint16_t total);
 
-// Maps one key press to a page action. The word page consumes UP/OK/DOWN as
-// Easy/Good/Again and long-OK as exit; the finished/error/pairing pages use
-// their own smaller key maps.
+// Maps one key press to a page action. The word page consumes UP as Easy(4),
+// DOWN as Good(3) and short OK as Again(1); long-OK is exit and never rates.
+// The finished/error/pairing pages use their own smaller key maps.
 ui_vocab_result_t ui_vocab_key(ui_play_key_t key);
 
 // Test/debug hook: number of objects owned by the page screen (0 when closed).

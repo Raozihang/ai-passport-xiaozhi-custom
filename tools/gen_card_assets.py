@@ -11,15 +11,19 @@ Output:
 The generated C arrays stay in Flash (.rodata) and are referenced by
 components/ui/presentation/src/ui_card.c:
 
-  avatar  72x72  LV_COLOR_FORMAT_RGB565A8  (RGB565 plane, then circular A8 mask)
-          = 72*72*2 + 72*72 = 15,552 bytes
-  qr     129x129 LV_COLOR_FORMAT_RGB565    (little-endian RGB565, white/black)
-          = 129*129*2 = 33,282 bytes
+  avatar  56x56  LV_COLOR_FORMAT_RGB565A8  (RGB565 plane, then circular A8 mask)
+          = 56*56*2 + 56*56 = 9,408 bytes
+  qr     129x129 LV_COLOR_FORMAT_I1        (1 bpp indexed: palette then bitmap)
+          = 2*4 palette + 129*ceil(129/8) = 8 + 2,193 = 2,201 bytes
 
 Both arrays are plain Flash constants; the LVGL decoder uses them in place, so
-drawing the page allocates no image RAM. The QR is stored as RGB565 (rather than
-a smaller indexed format) because the C3 has no PSRAM: indexed variable images
-are decoded through a temporary ARGB8888 draw buffer at render time.
+drawing the page allocates no image RAM. The QR keeps its pixel resolution and
+is stored as 1-bit indexed (I1): this LVGL version expects the palette at the
+START of the variable image data (lv_bin_decoder.c: for LV_IMAGE_SRC_VARIABLE
+it uses `palette = image->data` and `indexed_data = image->data + palette_len`),
+exactly like the existing assets/installer/wechat_code.inc. With
+LV_BIN_DECODER_RAM_LOAD disabled I1 is decoded one scanline at a time into a
+129x1 ARGB8888 scratch buffer, so no whole-image RAM is allocated.
 
 The QR is sampled on the source module grid (37x37) and redrawn as crisp 3x3
 pixel modules with a 3-module white quiet zone, so a phone camera sees clean
@@ -45,7 +49,7 @@ SOURCE_AVATAR = ROOT / "assets/card/avatar.jpg"
 SOURCE_QR = ROOT / "assets/card/wechat-qr.png"
 OUT = ROOT / "components/ui/presentation/src/ui_card_assets.inc"
 
-AVATAR_SIZE = 72
+AVATAR_SIZE = 56
 AVATAR_SUPERSAMPLE = 4
 AVATAR_RGB_BYTES = AVATAR_SIZE * AVATAR_SIZE * 2
 
@@ -54,12 +58,12 @@ QR_MODULES = 37
 QR_QUIET_MODULES = 3
 QR_SCALE = 3
 QR_SIZE = (QR_MODULES + 2 * QR_QUIET_MODULES) * QR_SCALE  # 129
-QR_STRIDE = QR_SIZE * 2
+QR_STRIDE = (QR_SIZE + 7) // 8                            # 17 bytes/row at 1 bpp
 
-# Little-endian RGB565 black/white, the same native layout LVGL expects for
-# LV_COLOR_FORMAT_RGB565 on this display (swap_bytes is handled by the port).
-QR_WHITE = 0xFFFF
-QR_BLACK = 0x0000
+# Indexed-image palette in LVGL's lv_color32_t byte order (B, G, R, A).
+# Index 0 = white, index 1 = black; a set bit selects black (same convention as
+# the in-repo installer QR at assets/installer/wechat_code.inc).
+QR_PALETTE = bytes.fromhex("ff ff ff ff" "00 00 00 ff")
 
 
 def emit_array(ctype: str, name: str, values: list[int] | bytes, per_line: int = 16,
@@ -72,7 +76,7 @@ def emit_array(ctype: str, name: str, values: list[int] | bytes, per_line: int =
 
 
 def avatar_asset() -> tuple[str, bytes, bytes]:
-    """Return (comment, rgb565_le, alpha) for a circular 72x72 avatar."""
+    """Return (comment, rgb565_le, alpha) for a circular 56x56 avatar."""
     src = Image.open(SOURCE_AVATAR).convert("RGB")
     side = min(src.size)
     left = (src.width - side) // 2
@@ -152,9 +156,13 @@ def qr_pixel_matrix() -> tuple[np.ndarray, str]:
 
 
 def qr_asset(dark: np.ndarray) -> tuple[str, bytes]:
-    """Return (comment, little-endian RGB565 white/black QR bitmap)."""
+    """Return (comment, I1 palette + MSB-first 1bpp bitmap).
+
+    Bit 1 selects palette entry 1 (black). Rows are padded to QR_STRIDE bytes,
+    matching the `header.stride` that ui_card.c puts in the image descriptor.
+    """
     side = (QR_MODULES + 2 * QR_QUIET_MODULES) * QR_SCALE
-    pixels = np.full((side, side), QR_WHITE, dtype="<u2")
+    modules = np.zeros((side, side), dtype=bool)   # True = dark module
     for y in range(side):
         row = y // QR_SCALE - QR_QUIET_MODULES
         if row < 0 or row >= QR_MODULES:
@@ -162,12 +170,15 @@ def qr_asset(dark: np.ndarray) -> tuple[str, bytes]:
         for x in range(side):
             column = x // QR_SCALE - QR_QUIET_MODULES
             if 0 <= column < QR_MODULES and dark[row, column]:
-                pixels[y, x] = QR_BLACK
+                modules[y, x] = True
 
+    bitmap = np.packbits(modules, axis=1, bitorder="big")
     comment = (f"/* {SOURCE_QR.name}: QR version 5 sampled at module centres, "
                f"redrawn {QR_MODULES}x{QR_MODULES} modules at {QR_SCALE}px "
-               f"with a {QR_QUIET_MODULES}-module quiet zone -> {side}x{side}. */\n")
-    return comment, pixels.tobytes()
+               f"with a {QR_QUIET_MODULES}-module quiet zone -> {side}x{side} I1, "
+               f"palette 2xBGRA8888 + {side} stride-{QR_STRIDE} rows = "
+               f"{len(QR_PALETTE) + bitmap.nbytes} bytes. */\n")
+    return comment, QR_PALETTE + bitmap.tobytes()
 
 
 def render() -> tuple[str, dict[str, bytes]]:
@@ -182,8 +193,9 @@ def render() -> tuple[str, dict[str, bytes]]:
               f"({hashlib.sha256(SOURCE_QR.read_bytes()).hexdigest()[:16]}); {detail}\n"
               f" * Regenerate with: python tools/gen_card_assets.py\n */\n")
     body = (source
-            + "\n/* RGB565 pixels are read as 16-bit words; keep the Flash arrays 4-byte\n"
-              " * aligned (LV_ATTRIBUTE_MEM_ALIGN is empty in this Kconfig). */\n"
+            + "\n/* The avatar's RGB565 words are read as 16-bit values and the QR\n"
+              " * rows are 1-bit bytes; keep the Flash arrays 4-byte aligned\n"
+              " * (LV_ATTRIBUTE_MEM_ALIGN is empty in this Kconfig). */\n"
               "#if defined(__GNUC__)\n"
               "#define UI_CARD_CONST_ALIGN __attribute__((aligned(4)))\n"
               "#else\n"
@@ -213,8 +225,12 @@ def previews(assets: dict[str, bytes], directory: Path) -> None:
     avatar.save(directory / "card-avatar.png")
 
     qr = assets["qr"]
-    pixels = np.frombuffer(qr, dtype="<u2").reshape(QR_SIZE, QR_SIZE)
-    image = Image.fromarray(np.where(pixels == QR_WHITE, 255, 0).astype(np.uint8), "L")
+    palette = qr[:len(QR_PALETTE)]
+    packed = np.frombuffer(qr[len(QR_PALETTE):], dtype=np.uint8).reshape(QR_SIZE, QR_STRIDE)
+    # Palette entry 0 is white, entry 1 is black; bit 1 selects entry 1.
+    assert palette[:4] == b"\xff\xff\xff\xff" and palette[4:] == b"\x00\x00\x00\xff"
+    bits = np.unpackbits(packed, axis=1, bitorder="big")[:, :QR_SIZE]
+    image = Image.fromarray(np.where(bits.astype(bool), 0, 255).astype(np.uint8), "L")
     image.save(directory / "card-qr.png")
     image.resize((QR_SIZE * 4, QR_SIZE * 4), Image.Resampling.NEAREST).save(
         directory / "card-qr-4x.png")

@@ -134,6 +134,14 @@ static unsigned chat_control_count(xz_phase_t phase) {
   return phase == XZ_FAREWELL || phase == XZ_WAKING || phase == XZ_STANDBY || phase == XZ_READY || phase == XZ_LISTEN ||
          phase == XZ_THINK || phase == XZ_SPEAK || phase == XZ_RADIO ? 3 : 2;
 }
+// 只有常规对话页接受长按上/下键快捷打开名片/背单词。欢迎页、配网/绑定/联网、
+// 电台、错误、更新页以及菜单/设置/安装引导都保持原来的长按语义（尤其上键长按
+// 在安装引导页是“进入安装器”，不能被快捷方式抢走）。
+static bool chat_hold_shortcut_page(void) {
+  if (X.page != CHAT) return false;
+  return X.view.phase == XZ_STANDBY || X.view.phase == XZ_READY || X.view.phase == XZ_LISTEN ||
+         X.view.phase == XZ_THINK || X.view.phase == XZ_SPEAK;
+}
 static lv_obj_t *text(const char *s, int x, int y, int w, const lv_font_t *font,
                       uint32_t color) {
   return ui_theme_text(X.root, s, x, y, w, font, color);
@@ -738,8 +746,15 @@ static ui_xz_action_t begin_update_check(void) {
 ui_xz_action_t ui_xiaozhi_key(ui_play_key_t key, unsigned *avatar) {
   if (!X.root)
     return UI_XZ_NONE;
-  if (key == UI_PLAY_UP_HOLD)
-    return XZ_INSTALLER_ENTRY_ENABLED && X.page == INSTALL_GUIDE && X.installer_state == XZ_INSTALLER_READY ? UI_XZ_ENTER_INSTALLER : UI_XZ_NONE;
+  if (key == UI_PLAY_UP_HOLD) {
+    // 安装引导页的上键长按仍是“进入安装器”；对话页则直接打开名片。
+    if (XZ_INSTALLER_ENTRY_ENABLED && X.page == INSTALL_GUIDE &&
+        X.installer_state == XZ_INSTALLER_READY)
+      return UI_XZ_ENTER_INSTALLER;
+    return chat_hold_shortcut_page() ? UI_XZ_CARD : UI_XZ_NONE;
+  }
+  if (key == UI_PLAY_DOWN_HOLD)
+    return chat_hold_shortcut_page() ? UI_XZ_VOCAB : UI_XZ_NONE;
   if (X.page == UPDATE_PAGE) {
     if (X.view.phase == XZ_INSTALLING_UPDATE) return UI_XZ_NONE;
     bool result = X.view.phase == XZ_UPDATE_RESULT || X.view.phase == XZ_ERROR;

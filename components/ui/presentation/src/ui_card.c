@@ -6,8 +6,9 @@
 //   + 1 圈头像描边。无定时器、无动画、无阴影/模糊/画布/中间图层；关闭时整屏删除，
 //   LVGL 递归释放全部子对象，因此反复进出不会残留对象，也不长期占用绘制缓冲。
 // 图片是 Flash 常量（tools/gen_card_assets.py 生成）：
-//   72x72 RGB565A8 圆头像（RGB565 平面 + 圆形 A8 遮罩），
-//   129x129 RGB565 白底二维码（37x37 模块，3px/模块，3 模块白色静区），
+//   56x56 RGB565A8 圆头像（RGB565 平面 + 圆形 A8 遮罩）= 9,408 B，
+//   129x129 I1 1bpp 白底二维码（37x37 模块，3px/模块，3 模块白色静区；
+//   LVGL 9.5 的 indexed 变量图像要求调色板在数据开头，共 8 + 129*17 = 2,201 B），
 //   白底二维码再内缩 9px 放进半透明深色圆角底板，避免整块白块直接压在背景上。
 #include "presentation/ui_card.h"
 #include "presentation/ui_theme.h"
@@ -24,21 +25,21 @@
 #define CARD_GLOW_TOP    0x1F1E48
 #define CARD_GLOW_BOTTOM 0x163645
 
-// 240x320 布局（全部水平居中，内容较上一版整体上移）：
-// 头像 72x72 @ (84,4)，姓名 y=77，学校 y=101，专业 y=117，
-// 二维码底板 147x147 @ (46,136)（二维码 129x129 @ (55,145)），提示 y=293。
-#define AVATAR_X 84
-#define AVATAR_Y 4
-#define NAME_Y   77
-#define SCHOOL_Y 101
-#define BIO_Y    117
+// 240x320 布局（全部水平居中，56px 头像后整体上移保持居中）：
+// 头像 56x56 @ (92,8)，姓名 y=67，学校 y=91，专业 y=107，
+// 二维码底板 147x147 @ (46,130)（二维码 129x129 @ (55,139)），提示 y=288。
+#define AVATAR_X 92
+#define AVATAR_Y 8
+#define NAME_Y   67
+#define SCHOOL_Y 91
+#define BIO_Y    107
 #define PANEL_W  147
 #define PANEL_X  ((240 - PANEL_W) / 2)
-#define PANEL_Y  136
+#define PANEL_Y  130
 #define QR_INSET 9
 #define QR_X     (PANEL_X + QR_INSET)
 #define QR_Y     (PANEL_Y + QR_INSET)
-#define FOOT_Y   293
+#define FOOT_Y   288
 #define TEXT_W   216
 #define SCREEN_W 240
 
@@ -55,9 +56,9 @@ static const lv_image_dsc_t card_avatar = {
 };
 
 static const lv_image_dsc_t card_qr = {
-  .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_RGB565,
+  .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_I1,
              .w = UI_CARD_QR_SIZE, .h = UI_CARD_QR_SIZE,
-             .stride = UI_CARD_QR_SIZE * 2},
+             .stride = (UI_CARD_QR_SIZE + 7) / 8},
   .data_size = sizeof ui_card_qr,
   .data = ui_card_qr
 };

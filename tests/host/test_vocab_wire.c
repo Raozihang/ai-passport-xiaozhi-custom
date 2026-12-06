@@ -17,18 +17,34 @@ static void check_mac(void) {
 }
 
 static void check_token(void) {
-    assert(vocab_token_valid("0123456789abcdef"));
-    assert(vocab_token_valid("AB12CD34"));
-    assert(!vocab_token_valid("AB12"));
-    assert(!vocab_token_valid(""));
-    assert(!vocab_token_valid("xyz12345"));
+    // Current server tokens are 48-char hex (secrets.token_hex(24)).
+    assert(vocab_token_valid("8b85bb5fa89d272c5e0e5f12768fc67c69385b8acd6d9250"));
+    // The previous deployment returned 43-char unpadded base64url; the firmware
+    // must accept both so a rolling server change cannot loop /device forever.
+    assert(vocab_token_valid("WCqj5s5Gjb-vY59yrzN5sJjVzEGrUBpkpsRckcHrsVQ"));
+    assert(vocab_token_valid("AbC0_-xyz"));           // URL-safe '-' and '_'
+    assert(vocab_token_valid("AB12CD34"));             // 8 is the minimum
+    assert(!vocab_token_valid("AB12"));                // too short
     assert(!vocab_token_valid("1234"));
+    assert(!vocab_token_valid(""));
+    assert(!vocab_token_valid(NULL));
+    // Characters that are not URL-safe must be rejected before the URL is built.
+    assert(!vocab_token_valid("abc defgh"));           // space
+    assert(!vocab_token_valid("abc+defgh"));           // '+'
+    assert(!vocab_token_valid("abc/defgh"));           // '/'
+    assert(!vocab_token_valid("abc=defgh"));           // '=' padding
+    assert(!vocab_token_valid("abc.defgh"));           // '.'
+    assert(!vocab_token_valid("abc!defgh"));           // '!'
+    assert(!vocab_token_valid("abc\tdefgh"));          // control byte
+    assert(!vocab_token_valid("abc\xFF" "defgh"));     // non-ASCII byte
     char long_token[70];
     memset(long_token, 'a', sizeof long_token - 1);
     long_token[sizeof long_token - 1] = '\0';
-    assert(!vocab_token_valid(long_token));
+    assert(!vocab_token_valid(long_token));            // 69 chars
+    long_token[65] = '\0';
+    assert(!vocab_token_valid(long_token));            // 65 chars
     long_token[64] = '\0';
-    assert(vocab_token_valid(long_token));
+    assert(vocab_token_valid(long_token));             // 64 chars is the maximum
 }
 
 static void check_phonetic(void) {
@@ -86,6 +102,73 @@ static void check_ascii(void) {
     assert(!strcmp(out, "word"));
     vocab_ascii_copy(out, sizeof out, NULL);
     assert(!strcmp(out, ""));
+}
+
+static void check_attempt_plan(void) {
+    vocab_attempt_t plan[VOCAB_ATTEMPT_COUNT];
+    vocab_attempt_plan(plan);
+    assert(VOCAB_ATTEMPT_COUNT == 4);
+    // Primary 8443 plain-HTTP origin first (4 s each); a 3xx is handled as
+    // "switch to HTTPS now" and does not wait out the second HTTP timeout.
+    // HTTPS domain is the only fallback, 15 s per attempt for weak Wi-Fi.
+    assert(!plan[0].tls && plan[0].timeout_ms == 4000);
+    assert(!plan[1].tls && plan[1].timeout_ms == 4000);
+    assert(plan[2].tls && plan[2].timeout_ms == 15000);
+    assert(plan[3].tls && plan[3].timeout_ms == 15000);
+    // The plan is a copy: the caller cannot change the shared order.
+    plan[0].tls = true;
+    plan[3].timeout_ms = 1;
+    vocab_attempt_plan(plan);
+    assert(!plan[0].tls && plan[0].timeout_ms == 4000);
+    assert(plan[3].tls && plan[3].timeout_ms == 15000);
+}
+
+static void check_json_random_access(void) {
+    // The compact (se/sz-filtered) /session body is parsed envelope-first and
+    // then one item at a time, so cJSON never copies the whole response.
+    const char *body =
+        "{\"date\":\"2026-12-06\",\"book\":\"cet46\",\"total\":2,\"done\":0,"
+        "\"code\":\"ABC123\",\"items\":["
+        "{\"i\":12,\"w\":\"system\",\"p\":\"/'sistem/\",\"t\":\"系统；制度\"},"
+        "{\"i\":13,\"w\":\"get\",\"p\":\"/get/\",\"t\":\"得到\\\"引用\\\"{x}\"}"
+        "]}";
+    char element[256];
+    vocab_json_items_t it;
+    assert(vocab_json_items_begin(body, &it));
+    assert(vocab_json_items_count(body) == 2);
+    assert(vocab_json_items_next(&it, element, sizeof element));
+    assert(!strcmp(element,
+                   "{\"i\":12,\"w\":\"system\",\"p\":\"/'sistem/\",\"t\":\"系统；制度\"}"));
+    assert(vocab_json_items_next(&it, element, sizeof element));
+    assert(!strcmp(element, "{\"i\":13,\"w\":\"get\",\"p\":\"/get/\",\"t\":\"得到\\\"引用\\\"{x}\"}"));
+    assert(!vocab_json_items_next(&it, element, sizeof element));
+
+    // Envelope keeps the small fields and empties the array for cJSON.
+    char envelope[128];
+    assert(vocab_json_envelope(body, envelope, sizeof envelope));
+    assert(!strcmp(envelope,
+                   "{\"date\":\"2026-12-06\",\"book\":\"cet46\",\"total\":2,\"done\":0,"
+                   "\"code\":\"ABC123\",\"items\":[]}"));
+    // Too-small buffers are refused instead of truncating.
+    char tiny[8];
+    assert(!vocab_json_envelope(body, tiny, sizeof tiny));
+    vocab_json_items_begin(body, &it);
+    assert(!vocab_json_items_next(&it, tiny, sizeof tiny));
+    // Missing/empty items arrays are reported, not guessed.
+    assert(!vocab_json_items_begin("{\"total\":0}", &it));
+    assert(vocab_json_items_count("{\"total\":0}") == 0);
+    assert(vocab_json_items_begin("{\"items\":[]}", &it));
+    assert(!vocab_json_items_next(&it, element, sizeof element));
+    // Nested object inside an item must not end the element early.
+    const char *nested = "{\"items\":[{\"i\":1,\"x\":{\"a\":2},\"w\":\"a\"}]}";
+    vocab_json_items_begin(nested, &it);
+    assert(vocab_json_items_next(&it, element, sizeof element));
+    assert(!strcmp(element, "{\"i\":1,\"x\":{\"a\":2},\"w\":\"a\"}"));
+    // Escaped quote containing ']' inside a string must not confuse the scan.
+    const char *tricky = "{\"items\":[{\"t\":\"a\\\"]b\",\"i\":5}]}";
+    vocab_json_items_begin(tricky, &it);
+    assert(vocab_json_items_next(&it, element, sizeof element));
+    assert(!strcmp(element, "{\"t\":\"a\\\"]b\",\"i\":5}"));
 }
 
 static void check_filter(void) {
@@ -172,8 +255,12 @@ int main(void) {
     check_phonetic();
     check_utf8_copy();
     check_ascii();
+    check_attempt_plan();
+    check_json_random_access();
     check_filter();
-    printf("vocab_wire PASS: MAC/token/phonetic/UTF-8 and JSON example filter "
+    printf("vocab_wire PASS: HTTP-first attempt plan (HTTP 4s/4s then HTTPS 15s/15s, "
+           "301/308 switches to HTTPS), token, phonetic, "
+           "UTF-8, JSON envelope/item random access and example filter "
            "(1..64-byte chunks, separators, escapes, violations, overflow)\n");
     return 0;
 }

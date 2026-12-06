@@ -44,6 +44,9 @@ static unsigned connect_open_generation;
 // temporarily disables transport without turning the use-selection page on.
 static bool clicker_enabled, clicker_sleep_paused;
 static bool xz_confirm_armed;
+// 覆盖页（名片/背单词）在按下时消费掉了 UP/DOWN，同一按住的 LONG 不能再落到
+// 对话页长按快捷方式（否则“用上键关名片”会立刻被 LONG 重新打开）。
+static bool xz_overlay_press[2];
 static xz_installer_status_t installer_status = XZ_INSTALLER_CHECKING;
 static bool xz_update_next;
 static bool xz_restart, xz_setup, xz_leaving, xz_exit_fault_shown;
@@ -308,9 +311,16 @@ static void button(const play_event_t *event) {
         if (xz_leaving) return;
         ui_play_key_t key;
         if (index < 2 && kind == HAL_BTN_PRESS) {
+            xz_overlay_press[index] = false;   // fresh press: allow its LONG again
             key = index == 0 ? UI_PLAY_UP : UI_PLAY_DOWN;
-        } else if (XZ_INSTALLER_ENTRY_ENABLED && index == 0 && kind == HAL_BTN_LONG) {
-            key = UI_PLAY_UP_HOLD;
+        } else if (index < 2 && kind == HAL_BTN_LONG) {
+            // 对话页长按上/下键直接打开名片/背单词（菜单入口保留）。安装引导页
+            // 仍靠上键长按进入安装器，由 ui_xiaozhi_key 按页面分派。
+            if (xz_overlay_press[index]) {     // LONG of a press an overlay consumed
+                xz_overlay_press[index] = false;
+                return;
+            }
+            key = index == 0 ? UI_PLAY_UP_HOLD : UI_PLAY_DOWN_HOLD;
         } else if (index == 2 && kind == HAL_BTN_PRESS) {
             xz_confirm_armed = true;
             return;
@@ -322,13 +332,15 @@ static void button(const play_event_t *event) {
         if (ui_card_is_active()) {
             // 名片是覆盖页：任意键（上/下按下、确定松开、长按确定）都返回菜单，
             // 不进入菜单导航，也不影响语音会话。
+            if (kind == HAL_BTN_PRESS && index < 2) xz_overlay_press[index] = true;
             ui_card_close();
             platform_lvgl_unlock();
             return;
         }
         if (ui_vocab_is_active()) {
-            // 背单词覆盖页：上/确定/下分别评分，长按确定退出；页面自己推进到
-            // 下一个词，评分只投递到后台队列，绝不等网络。
+            // 背单词覆盖页：上=熟知、下=认识、确定短按=忘记，长按确定退出；页面
+            // 自己推进到下一个词，评分只投递到后台队列，绝不等网络。
+            if (kind == HAL_BTN_PRESS && index < 2) xz_overlay_press[index] = true;
             ui_vocab_result_t result = ui_vocab_key(key);
             switch (result.action) {
             case UI_VOCAB_GRADE:
@@ -355,6 +367,8 @@ static void button(const play_event_t *event) {
             return;
         }
         if (action == UI_XZ_VOCAB) {
+            // 背单词直接取词：小智与 Wi-Fi 保持运行，网络可用即可发请求。
+            // （HTTP 优先，TLS 只作兜底；暂停小智反而会让 Wi-Fi/MQTT 掉线。）
             ui_vocab_open();
             if (!xz_vocab_fetch()) ui_vocab_show_error(VOCAB_ERROR_SERVICE);
             platform_lvgl_unlock();

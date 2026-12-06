@@ -9,7 +9,7 @@
 #include "presentation/ui_vocab.h"
 #include <stdlib.h>
 
-static const char *const HINT = "上键熟知 · 确定认识 · 下键忘记";
+static const char *const HINT = "上键熟知 · 下键认识 · 确定忘记";
 
 static unsigned object_count(lv_obj_t *object) {
     unsigned count = 1;
@@ -151,8 +151,12 @@ int main(void) {
     lv_obj_t *status_ptr = find_label(screen, "已学 0");
     assert(word_ptr && progress_ptr && status_ptr);
 
+    // Long-OK exits the word page and never rates (app maps it to BACK).
+    ui_vocab_result_t result = ui_vocab_key(UI_PLAY_BACK);
+    assert(result.action == UI_VOCAB_EXIT);
+    assert(find_label(screen, "1/3") == progress_ptr);   // word not advanced
     // UP = Easy(4). The page advances immediately; the item id is the server id.
-    ui_vocab_result_t result = ui_vocab_key(UI_PLAY_UP);
+    result = ui_vocab_key(UI_PLAY_UP);
     assert(result.action == UI_VOCAB_GRADE && result.grade == 4 && result.item == 100);
     assert(ui_vocab_state() == UI_VOCAB_WORD);
     assert(lv_obj_get_style_text_font(word_ptr, 0) == &ui_font_body);   // long word
@@ -160,13 +164,13 @@ int main(void) {
     assert(find_label(screen, "2/3") == progress_ptr);
     assert(find_label(screen, "已学 1") == status_ptr);
     check_inside(word_ptr);
-    // OK = Good(3).
-    result = ui_vocab_key(UI_PLAY_OK);
+    // DOWN = Good(3).
+    result = ui_vocab_key(UI_PLAY_DOWN);
     assert(result.action == UI_VOCAB_GRADE && result.grade == 3 && result.item == 101);
     assert(find_label(screen, "get") == word_ptr);
     assert(find_label(screen, "3/3") == progress_ptr);
-    // DOWN = Again(1) on the last word finishes the queue.
-    result = ui_vocab_key(UI_PLAY_DOWN);
+    // Short OK = Again(1) on the last word finishes the queue.
+    result = ui_vocab_key(UI_PLAY_OK);
     assert(result.action == UI_VOCAB_GRADE && result.grade == 1 && result.item == 102);
     assert(ui_vocab_state() == UI_VOCAB_DONE);
     assert(find_label(screen, "今日完成"));
@@ -189,16 +193,25 @@ int main(void) {
     assert(find_label(screen, "今日完成"));
     assert(find_label(screen, "已学 7 / 共 7"));
 
-    // Network and service errors share the retry/exit key map.
+    // Network, service and memory errors share the retry/exit key map.
     ui_vocab_show_error(VOCAB_ERROR_NETWORK);
     assert(ui_vocab_state() == UI_VOCAB_ERROR);
     assert(find_label(screen, "需要 Wi-Fi"));
-    assert(find_label(screen, "稍后重试"));
+    assert(find_label(screen, "确认 Wi-Fi 正常后按确定重试"));
     assert(ui_vocab_key(UI_PLAY_UP).action == UI_VOCAB_NONE);
     assert(ui_vocab_key(UI_PLAY_OK).action == UI_VOCAB_RETRY);
     assert(ui_vocab_state() == UI_VOCAB_LOADING);
     ui_vocab_show_error(VOCAB_ERROR_SERVICE);
     assert(find_label(screen, "服务暂不可用"));
+    assert(find_label(screen, "稍后重试"));
+    assert(ui_vocab_key(UI_PLAY_BACK).action == UI_VOCAB_EXIT);
+    // A failed cJSON/malloc is shown as its own state so it can be told apart
+    // from a real service error on the device.
+    ui_vocab_show_error(VOCAB_ERROR_MEMORY);
+    assert(ui_vocab_state() == UI_VOCAB_ERROR);
+    assert(find_label(screen, "内存不足"));
+    assert(find_label(screen, "稍后重试"));
+    assert(ui_vocab_key(UI_PLAY_OK).action == UI_VOCAB_RETRY);
     assert(ui_vocab_key(UI_PLAY_BACK).action == UI_VOCAB_EXIT);
 
     // The page really paints and closing restores the retained screen exactly.
@@ -240,8 +253,8 @@ int main(void) {
         }
     }
     printf("vocab UI PASS: 9 objects (screen + 8 labels), layout/fonts/colours/bounds, "
-           "Easy/Good/Again key map, pairing/error/done/loading states, text-only word "
-           "updates, pixel-exact restore, 30 open/close cycles, pool peak=%lu free=%lu\n",
-           (unsigned long)peak, (unsigned long)warm.free_size);
+           "UP=Easy/DOWN=Good/OK=Again + long-OK=exit key map, pairing/error/done/loading "
+           "states, text-only word updates, pixel-exact restore, 30 open/close cycles, "
+           "pool peak=%lu free=%lu\n", (unsigned long)peak, (unsigned long)warm.free_size);
     return 0;
 }
