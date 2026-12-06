@@ -1,0 +1,99 @@
+name: upstream-sync
+
+# 每天定时把上游（arraylee 的小智定制固件仓库）合并进本仓库 main。
+# 合并干净 → 自动 push；有冲突 → 推一个 sync/conflict-<日期> 分支并开 issue 提醒。
+on:
+  schedule:
+    # 03:00 北京时间（19:00 UTC）
+    - cron: "0 19 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure git
+        run: |
+          git config user.name "upstream-sync[bot]"
+          git config user.email "upstream-sync@users.noreply.github.com"
+
+      - name: Fetch upstream
+        run: |
+          git remote add upstream https://github.com/arraylee/ai-passport-xiaozhi-custom.git
+          git fetch upstream main
+
+      - name: Check if already up to date
+        id: check
+        run: |
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "up_to_date=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "up_to_date=0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Merge upstream (clean)
+        id: merge
+        if: steps.check.outputs.up_to_date == '0'
+        run: |
+          if git merge --no-edit upstream/main; then
+            echo "clean=1" >> "$GITHUB_OUTPUT"
+          else
+            git merge --abort
+            echo "clean=0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Push merged result
+        if: steps.merge.outputs.clean == '1'
+        run: git push origin HEAD:main
+
+      - name: Push conflict branch
+        if: steps.merge.outputs.clean == '0'
+        run: |
+          BRANCH="sync/conflict-$(date -u +%Y%m%d)"
+          git checkout -b "$BRANCH"
+          git push origin "$BRANCH" --force
+          echo "conflict_branch=$BRANCH" >> "$GITHUB_OUTPUT"
+        id: conflict
+
+      - name: Open issue on conflict
+        if: steps.merge.outputs.clean == '0'
+        uses: actions/github-script@v7
+        env:
+          BRANCH: ${{ steps.conflict.outputs.conflict_branch }}
+        with:
+          script: |
+            const branch = process.env.BRANCH || 'sync/conflict';
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: `上游同步冲突 ${new Date().toISOString().slice(0,10)}`,
+              body: [
+                '自动同步上游 `arraylee/ai-passport-xiaozhi-custom` 时发生 **合并冲突**，本次没有自动推送。',
+                '',
+                `- 冲突分支（仅供参考）：\`${branch}\``,
+                `- Actions 运行记录：${runUrl}`,
+                '',
+                '需要人工在本地合并：',
+                '```bash',
+                'git remote add upstream https://github.com/arraylee/ai-passport-xiaozhi-custom.git',
+                'git fetch upstream main',
+                'git merge upstream/main   # 解决冲突',
+                'git push origin main',
+                '```',
+              ].join('\n'),
+              labels: ['upstream-sync'],
+            });
