@@ -14,7 +14,7 @@ static const lv_image_dsc_t install_wechat_code = {
   .data_size = sizeof wechat_code, .data = wechat_code
 };
 enum { MENU_WIFI, MENU_VOLUME, MENU_INTERRUPT, MENU_AGENT, MENU_BRIGHTNESS, MENU_SLEEP,
-       MENU_INSTALL, MENU_UPDATE, MENU_RETURN };
+       MENU_INSTALL, MENU_UPDATE, MENU_RETURN, MENU_CARD, MENU_VOCAB };
 typedef struct {
   unsigned action;
   const char *label, *icon;
@@ -28,8 +28,13 @@ static const setting_item_t settings_items[] = {
 #endif
   {MENU_UPDATE, "检查更新", LV_SYMBOL_REFRESH},
   {MENU_RETURN, "返回", LV_SYMBOL_LEFT},
+  {MENU_CARD, "名片", LV_SYMBOL_IMAGE},
+  {MENU_VOCAB, "背单词", LV_SYMBOL_EDIT},
 };
-enum { MENU_COUNT = sizeof settings_items / sizeof settings_items[0], UPDATE_ROW = MENU_COUNT - 2 };
+// 名片、背单词都是追加在末尾的覆盖页，既有菜单项的下标/顺序不变；新增菜单项
+// 都在「检查更新」之后，故 UPDATE_ROW 从「总数-3」改为「总数-4」，仍指向
+// 「检查更新」的实际下标（发现新版时把它提升到第二行显示，其余行顺移）。
+enum { MENU_COUNT = sizeof settings_items / sizeof settings_items[0], UPDATE_ROW = MENU_COUNT - 4 };
 static struct {
   lv_obj_t *root, *previous, *portrait, *message, *badge, *radio_meter, *update_dots;
   lv_obj_t *choice[MENU_COUNT], *caption[MENU_COUNT], *icon[MENU_COUNT], *volume_value, *volume_bar;
@@ -866,6 +871,9 @@ ui_xz_action_t ui_xiaozhi_key(ui_play_key_t key, unsigned *avatar) {
   else if (key == UI_PLAY_OK) {
     if (X.page == MENU) {
       unsigned s = item_at(X.selection)->action;
+      // 名片 / 背单词是覆盖页：保留当前选中行，返回菜单时焦点仍停在该项。
+      if (s == MENU_CARD) return UI_XZ_CARD;
+      if (s == MENU_VOCAB) return UI_XZ_VOCAB;
       X.selection = 0;
       X.setting_error = false;
       if (s == MENU_UPDATE) return begin_update_check();

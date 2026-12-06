@@ -58,6 +58,49 @@ void ui_xiaozhi_set_device_settings(unsigned brightness, unsigned sleep_minutes)
 void ui_xiaozhi_open(const xz_view_t *v,const companion_portrait_t *p) { (void)v; (void)p; }
 void ui_xiaozhi_close(void) { xz_closes++; }
 void ui_xiaozhi_update(const xz_view_t *v,const companion_portrait_t *p) { (void)v; (void)p; }
+// Name-card overlay boundary double: the page screen itself is covered by the
+// native LVGL tests; here only the worker's open/route/close contract matters.
+static bool fake_card_active;
+static unsigned card_opens, card_closes;
+void ui_card_open(void) { assert(lock_depth()); ++card_opens; fake_card_active = true; }
+void ui_card_close(void) { assert(lock_depth()); ++card_closes; fake_card_active = false; }
+bool ui_card_is_active(void) { return fake_card_active; }
+// Vocabulary overlay boundary double: the page itself is covered by the native
+// LVGL test; here only the worker's open/route/close/cancel contract matters.
+static bool fake_vocab_active;
+static unsigned vocab_opens, vocab_closes, vocab_fetches, vocab_continues, vocab_cancels;
+static ui_vocab_result_t fake_vocab_result;
+static unsigned vocab_grades, vocab_grade_item[8], vocab_grade_value[8];
+static int vocab_events;
+static xz_vocab_event_t fake_vocab_event;
+static vocab_item_t *vocab_shown_items, *vocab_freed_items;
+void ui_vocab_open(void) { assert(lock_depth()); ++vocab_opens; fake_vocab_active = true; }
+void ui_vocab_close(void) { assert(lock_depth()); ++vocab_closes; fake_vocab_active = false; }
+bool ui_vocab_is_active(void) { return fake_vocab_active; }
+ui_vocab_state_t ui_vocab_state(void) { return fake_vocab_active ? UI_VOCAB_WORD : UI_VOCAB_CLOSED; }
+ui_vocab_result_t ui_vocab_key(ui_play_key_t key) { (void)key; return fake_vocab_result; }
+void ui_vocab_show_loading(void) {}
+void ui_vocab_show_pairing(const char *code) { assert(lock_depth()); (void)code; }
+void ui_vocab_show_items(vocab_item_t *items, uint16_t count, uint16_t total, uint16_t done, const char *date) {
+    assert(lock_depth()); (void)total; (void)done; (void)date;
+    assert(count == 1);
+    vocab_shown_items = items;
+}
+void ui_vocab_show_error(uint8_t error) { assert(lock_depth()); (void)error; }
+void ui_vocab_grade_result(uint16_t done, uint16_t total) { assert(lock_depth()); (void)done; (void)total; }
+bool xz_vocab_fetch(void) { assert(lock_depth()); ++vocab_fetches; return true; }
+bool xz_vocab_continue(void) { assert(lock_depth()); ++vocab_continues; return true; }
+bool xz_vocab_grade(uint16_t item, uint8_t grade) {
+    assert(lock_depth() && vocab_grades < 8);
+    vocab_grade_item[vocab_grades] = item; vocab_grade_value[vocab_grades] = grade; ++vocab_grades;
+    return true;
+}
+bool xz_vocab_poll(xz_vocab_event_t *event) {
+    if (vocab_events <= 0) return false;
+    --vocab_events; *event = fake_vocab_event; return true;
+}
+void xz_vocab_cancel(void) { assert(lock_depth()); ++vocab_cancels; }
+void xz_vocab_items_free(vocab_item_t *items) { vocab_freed_items = items; free(items); }
 ui_xz_action_t ui_xiaozhi_key(ui_play_key_t k,unsigned *n) { assert((unsigned)k<=UI_PLAY_UP_HOLD);xz_key_count[k]++;*n=setting_value;return k == UI_PLAY_BACK ? UI_XZ_EXIT : k == UI_PLAY_OK || k == UI_PLAY_UP_HOLD ? next_xz_action : UI_XZ_NONE; }
 
 struct fake_queue { unsigned capacity, item_size, count; unsigned char data[16 * sizeof(play_event_t)]; };
@@ -220,6 +263,10 @@ static hal_identity_t fake_identity = {.api = &identity_api};
 static void reset_app(void) {
     next_xz_action=UI_XZ_NONE;xz_interrupts=volume_changes=mode_changes=0;setting_saved=true;reported_saved=false;
     fake_xz_running=fake_xz_fault=false; xz_closes=0; xz_restart=xz_leaving=false;
+    fake_card_active=false; card_opens=card_closes=0;
+    fake_vocab_active=false; vocab_opens=vocab_closes=vocab_fetches=vocab_continues=vocab_cancels=0;
+    vocab_grades=0; vocab_events=0; vocab_shown_items=vocab_freed_items=NULL;
+    fake_vocab_result=(ui_vocab_result_t){0}; memset(&fake_vocab_event,0,sizeof fake_vocab_event);
     fake_xz_phase=XZ_READY; resume_setup_after_sleep=false; xz_update_next=false; update_checks=update_backs=0;
     xz_stop_requests=0;voice_check_deadline=0;voice_check_return_home=false;atomic_store(&voice_check_pending,false);
     if (queue) { vQueueDelete(queue); queue = NULL; }
@@ -585,6 +632,89 @@ static void voice_navigation_fires_on_press_and_release(void) {
     key(2800,2,HAL_BTN_PRESS);key(4300,2,HAL_BTN_LONG);key(4370,2,HAL_BTN_RELEASE);
     assert(xz_key_count[UI_PLAY_BACK]==1&&xz_key_count[UI_PLAY_OK]==1);
 }
+static void card_overlay_navigation(void) {
+    reset_app(); child_exited(NULL); pump(); assert(launch(UI_PLAY_XIAOZHI)); pump();
+    assert(fake_xz_running && atomic_load(&active)==UI_PLAY_XIAOZHI);
+    // Menu "名片" confirm (short OK completes on release) opens the overlay.
+    next_xz_action = UI_XZ_CARD;
+    key(fake_ms, 2, HAL_BTN_PRESS);
+    assert(!fake_card_active && !card_opens); // press only arms the confirm
+    key(fake_ms+60, 2, HAL_BTN_RELEASE);
+    assert(fake_card_active && card_opens==1);
+    // Any key leaves the card without reaching menu navigation or voice.
+    memset(xz_key_count, 0, sizeof xz_key_count);
+    key(fake_ms+120, 0, HAL_BTN_PRESS);
+    assert(!fake_card_active && card_closes==1);
+    assert(!xz_key_count[UI_PLAY_UP] && !xz_stop_requests && !xz_restart && fake_xz_running);
+    key(fake_ms+160, 0, HAL_BTN_RELEASE); // stale release is ignored
+    assert(card_opens==1 && !xz_key_count[UI_PLAY_UP]);
+    // Long confirm also leaves the card (BACK is consumed by the overlay).
+    next_xz_action = UI_XZ_CARD;
+    key(fake_ms+200, 2, HAL_BTN_PRESS); key(fake_ms+260, 2, HAL_BTN_RELEASE);
+    assert(fake_card_active && card_opens==2);
+    memset(xz_key_count, 0, sizeof xz_key_count);
+    key(fake_ms+300, 2, HAL_BTN_PRESS); key(fake_ms+900, 2, HAL_BTN_LONG);
+    assert(!fake_card_active && card_closes==2 && !xz_key_count[UI_PLAY_BACK]);
+    // A background XiaoZhi exit while the card is up must drop the overlay
+    // before ui_xiaozhi_close() deletes the screen it would restore.
+    next_xz_action = UI_XZ_CARD;
+    key(fake_ms+1000, 2, HAL_BTN_PRESS); key(fake_ms+1060, 2, HAL_BTN_RELEASE);
+    assert(fake_card_active && card_opens==3);
+    xz_leaving = true; xz_restart = false; fake_xz_running = false; pump();
+    assert(!fake_card_active && card_closes==3 && xz_closes==1);
+    assert(!xz_leaving && atomic_load(&active)!=UI_PLAY_XIAOZHI);
+}
+static void vocab_overlay_navigation(void) {
+    reset_app(); child_exited(NULL); pump(); assert(launch(UI_PLAY_XIAOZHI)); pump();
+    assert(fake_xz_running && atomic_load(&active)==UI_PLAY_XIAOZHI);
+    // Menu "背单词" confirm opens the page and starts the background fetch.
+    next_xz_action = UI_XZ_VOCAB;
+    key(fake_ms, 2, HAL_BTN_PRESS);
+    assert(!fake_vocab_active && !vocab_opens);
+    key(fake_ms+60, 2, HAL_BTN_RELEASE);
+    assert(fake_vocab_active && vocab_opens==1 && vocab_fetches==1);
+    // Ratings are forwarded with the server item id and grade, and never reach
+    // menu navigation or the voice session.
+    memset(xz_key_count, 0, sizeof xz_key_count);
+    fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_GRADE, .item=42, .grade=4};
+    key(fake_ms+120, 0, HAL_BTN_PRESS);            // UP = Easy
+    assert(vocab_grades==1 && vocab_grade_item[0]==42 && vocab_grade_value[0]==4);
+    assert(!xz_key_count[UI_PLAY_UP]);
+    fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_GRADE, .item=43, .grade=3};
+    key(fake_ms+160, 2, HAL_BTN_PRESS); key(fake_ms+220, 2, HAL_BTN_RELEASE);   // OK = Good
+    assert(vocab_grades==2 && vocab_grade_item[1]==43 && vocab_grade_value[1]==3);
+    fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_GRADE, .item=44, .grade=1};
+    key(fake_ms+260, 1, HAL_BTN_PRESS);            // DOWN = Again
+    assert(vocab_grades==3 && vocab_grade_item[2]==44 && vocab_grade_value[2]==1);
+    assert(!xz_key_count[UI_PLAY_DOWN] && !xz_stop_requests && !xz_restart && fake_xz_running);
+    // Retry and pairing-continue actions call the client, not the menu.
+    fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_RETRY};
+    key(fake_ms+320, 2, HAL_BTN_PRESS); key(fake_ms+380, 2, HAL_BTN_RELEASE);
+    assert(vocab_fetches==2);
+    fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_CONTINUE};
+    key(fake_ms+420, 2, HAL_BTN_PRESS); key(fake_ms+480, 2, HAL_BTN_RELEASE);
+    assert(vocab_continues==1);
+    // Long confirm exits the page and cancels in-flight results.
+    fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_EXIT};
+    memset(xz_key_count, 0, sizeof xz_key_count);
+    key(fake_ms+520, 2, HAL_BTN_PRESS); key(fake_ms+1000, 2, HAL_BTN_LONG);
+    assert(!fake_vocab_active && vocab_closes==1 && vocab_cancels==1 && !xz_key_count[UI_PLAY_BACK]);
+    // A READY event that raced with closing is freed, not applied or leaked.
+    vocab_events=1; memset(&fake_vocab_event,0,sizeof fake_vocab_event);
+    fake_vocab_event.kind = XZ_VOCAB_EVENT_READY;
+    fake_vocab_event.items = malloc(sizeof(vocab_item_t));
+    fake_vocab_event.count = 1;
+    assert(fake_vocab_event.items);
+    key(fake_ms+2000, 0, HAL_BTN_RELEASE);         // pump long enough for refresh()
+    assert(vocab_events==0 && !vocab_shown_items && vocab_freed_items==fake_vocab_event.items);
+    // A background XiaoZhi exit while the page is up drops it first.
+    next_xz_action = UI_XZ_VOCAB;
+    key(fake_ms+2100, 2, HAL_BTN_PRESS); key(fake_ms+2160, 2, HAL_BTN_RELEASE);
+    assert(fake_vocab_active && vocab_opens==2);
+    xz_leaving = true; xz_restart = false; fake_xz_running = false; pump();
+    assert(!fake_vocab_active && vocab_closes==2 && vocab_cancels==2 && xz_closes>=1);
+    assert(!xz_leaving && atomic_load(&active)!=UI_PLAY_XIAOZHI);
+}
 static void voice_settings_and_button_interruption(void) {
     reset_app();child_exited(NULL);pump();assert(launch(UI_PLAY_XIAOZHI));pump();
     fake_xz_phase=XZ_RADIO;assert(app_plays_voice_busy());next_xz_action=UI_XZ_RADIO_NEXT;
@@ -834,6 +964,8 @@ int main(int argc, char **argv) {
         {"mobile_installer_entry", mobile_installer_entry},
         {"voice_settings_and_button_interruption", voice_settings_and_button_interruption},
         {"voice_navigation_fires_on_press_and_release", voice_navigation_fires_on_press_and_release},
+{"card_overlay_navigation", card_overlay_navigation},
+        {"vocab_overlay_navigation", vocab_overlay_navigation},
         {"idle_has_no_background_audio_or_draw", idle_has_no_background_audio_or_draw},
         {"answer_audio_failure_and_timeout", answer_audio_failure_and_timeout},
         {"answer_cancellation_and_sleep", answer_cancellation_and_sleep},

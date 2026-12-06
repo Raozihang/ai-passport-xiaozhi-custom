@@ -1,5 +1,7 @@
 #include "xiaozhi.h"
 #include "presentation/ui_xiaozhi.h"
+#include "presentation/ui_card.h"
+#include "presentation/ui_vocab.h"
 #include "presentation/companion_resources.h"
 #include "app/app_plays.h"
 #include "platform/board_config.h"
@@ -11,6 +13,7 @@
 #include "services/answer_picker.h"
 #include "services/answer_content.h"
 #include "services/play_runtime.h"
+#include "xz_vocab.h"
 #include "esp_attr.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -62,6 +65,30 @@ static ab_answer_picker_t picker;
 static bool mic_owned;
 static uint32_t mic_generation;
 static int16_t mic_frame[320];
+
+// The vocabulary page is an overlay above the XiaoZhi screen. Its HTTPS worker
+// publishes events that are applied here, under the LVGL lock, so neither the
+// network task nor the voice worker ever waits on TLS. READY carries a malloc'd
+// item array: the page takes ownership, or we free it when the page was closed
+// while the request was in flight.
+static void vocab_apply_event(const xz_vocab_event_t *event) {
+    switch (event->kind) {
+    case XZ_VOCAB_EVENT_PAIRING: ui_vocab_show_pairing(event->code); break;
+    case XZ_VOCAB_EVENT_READY:
+        ui_vocab_show_items(event->items, event->count, event->total, event->done, event->date);
+        break;
+    case XZ_VOCAB_EVENT_GRADED: ui_vocab_grade_result(event->done, event->total); break;
+    case XZ_VOCAB_EVENT_ERROR: ui_vocab_show_error(event->error); break;
+    default: break;
+    }
+}
+static void vocab_drain_events(void) {
+    xz_vocab_event_t event;
+    while (xz_vocab_poll(&event)) {
+        if (ui_vocab_is_active()) vocab_apply_event(&event);
+        else if (event.kind == XZ_VOCAB_EVENT_READY) xz_vocab_items_free(event.items);
+    }
+}
 
 static uint64_t now_ms(void) { return (uint64_t)esp_timer_get_time() / 1000; }
 void app_plays_config_connected(void) { atomic_fetch_add(&config_connections, 1); }
@@ -292,9 +319,47 @@ static void button(const play_event_t *event) {
             xz_confirm_armed = false;
         } else return;
         if (!platform_lvgl_lock(300)) return;
+        if (ui_card_is_active()) {
+            // 名片是覆盖页：任意键（上/下按下、确定松开、长按确定）都返回菜单，
+            // 不进入菜单导航，也不影响语音会话。
+            ui_card_close();
+            platform_lvgl_unlock();
+            return;
+        }
+        if (ui_vocab_is_active()) {
+            // 背单词覆盖页：上/确定/下分别评分，长按确定退出；页面自己推进到
+            // 下一个词，评分只投递到后台队列，绝不等网络。
+            ui_vocab_result_t result = ui_vocab_key(key);
+            switch (result.action) {
+            case UI_VOCAB_GRADE:
+                if (!xz_vocab_grade(result.item, result.grade))
+                    ESP_LOGW(TAG, "背单词评分队列已满，丢弃 i=%u", result.item);
+                break;
+            case UI_VOCAB_EXIT:
+                ui_vocab_close();
+                xz_vocab_cancel();
+                break;
+            case UI_VOCAB_RETRY: (void)xz_vocab_fetch(); break;
+            case UI_VOCAB_CONTINUE: (void)xz_vocab_continue(); break;
+            default: break;
+            }
+            platform_lvgl_unlock();
+            return;
+        }
         unsigned avatar = 0;
         ui_device_preferences();
         ui_xz_action_t action = ui_xiaozhi_key(key, &avatar);
+        if (action == UI_XZ_CARD) {
+            ui_card_open();
+            platform_lvgl_unlock();
+            return;
+        }
+        if (action == UI_XZ_VOCAB) {
+            ui_vocab_open();
+            if (!xz_vocab_fetch()) ui_vocab_show_error(VOCAB_ERROR_SERVICE);
+            platform_lvgl_unlock();
+            return;
+        }
         if (action == UI_XZ_EXIT) { xz_update_next = false; xiaozhi_stop(); xz_restart = false; xz_leaving = true; resume_setup_after_sleep = false; }
         if (action == UI_XZ_AVATAR) {
             xiaozhi_avatar(avatar);
@@ -393,6 +458,9 @@ static void refresh(uint64_t now) {
     if (mode == PLAY_CLOSED || mode == PLAY_MENU || mode == UI_PLAY_DODGE) return;
     if (!platform_lvgl_lock(100)) return;
     mode = atomic_load(&active); // A child may have exited while this worker waited.
+    // Apply vocabulary results even when the page is no longer visible, so a
+    // READY payload that raced with closing is freed instead of leaked.
+    if (mode == UI_PLAY_XIAOZHI) vocab_drain_events();
     if (mode == UI_PLAY_ANSWER) {
         ab_session_view_t view = ab_session_view(&session);
         ui_plays_answer(&view, ab_audio_level_units(meter.summary.current_centidbfs), now);
@@ -477,7 +545,13 @@ static void worker(void *arg) {
                 // return press remains available; the radio refuses retries.
                 xz_exit_fault_shown = true;
                 ui_xiaozhi_update(&view, companion_avatar(view.avatar));
-            } else { ui_xiaozhi_close(); child_exited(NULL); }
+            } else {
+                // The card/vocabulary overlay sits above the XiaoZhi screen;
+                // drop it before ui_xiaozhi_close() deletes that screen under it.
+                if (ui_vocab_is_active()) { ui_vocab_close(); xz_vocab_cancel(); }
+                if (ui_card_is_active()) ui_card_close();
+                ui_xiaozhi_close(); child_exited(NULL);
+            }
             xz_leaving = false;
             platform_lvgl_unlock();
         }
@@ -571,6 +645,9 @@ static void worker(void *arg) {
             // Freeze the timer-driven game before draining its final result.
             if (!platform_lvgl_lock(100)) continue;
             ui_game_pause_for_sleep();
+            // A network page cannot survive deep sleep; close it before any
+            // request result tries to touch deleted labels.
+            if (ui_vocab_is_active()) { ui_vocab_close(); xz_vocab_cancel(); }
             platform_lvgl_unlock();
             drain_scores();
             (void)play_sleep_publish(&sleep_gate, sleep_ticket);

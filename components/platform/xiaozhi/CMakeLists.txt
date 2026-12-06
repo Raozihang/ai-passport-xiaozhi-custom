@@ -4,7 +4,7 @@ set(ECHO_SOURCES "${SPX}/libspeexdsp/mdf.c" "${SPX}/libspeexdsp/fftwrap.c" "${SP
 file(GLOB VAD_SOURCES "${VAD}/webrtc/common_audio/vad/*.c" "${VAD}/webrtc/common_audio/signal_processing/*.c" "${VAD}/webrtc/common_audio/third_party/spl_sqrt_floor/*.c")
 list(FILTER VAD_SOURCES EXCLUDE REGEX "/(webrtc_vad|spl_init|complex_fft|real_fft)\\.c$")
 idf_component_register(SRCS "xz_mcp.c" "xz_weather.c" "xz_stations.c" "xz_web.c" "xz_radio_player.c" "xz_theme.c" "xz_theme_font.c" "xz_theme_image.c" "xz_theme_store.c" "xz_theme_transfer.c" "xz_quiet.c" "xz_prompt.c" "xz_protocol.c" "xz_portal.c" "xz_wifi_profiles.c" "xz_network.c" "xz_cloud_cache.c" "xiaozhi.c" "xz_codec_memory.c" "xz_echo.c" "xz_bargein.c" "xz_downsample.c" "xz_capture.c" "xz_dsp_check.c" ${ECHO_SOURCES} ${VAD_SOURCES}
-    "xz_playback_level.c" "xz_stock.c" "xz_update.c" "xz_update_dns.c" "xz_update_probe.c" "xz_recovery.c"
+    "xz_playback_level.c" "xz_stock.c" "xz_update.c" "xz_update_dns.c" "xz_update_probe.c" "xz_recovery.c" "xz_vocab.c"
     "../../../shared/update/ota_format.c" "../../../shared/update/ota_http.c" "../../../shared/update/ota_request.c"
     INCLUDE_DIRS "include" PRIV_INCLUDE_DIRS "." "../../../shared/update" "../../ui/presentation/vendor/puff" "${SPX}/include" "${SPX}/libspeexdsp" "${VAD}" EMBED_FILES "farewell_zh.adpcm" "welcome_zh.rice" "startup_magicbox.adpcm"
     REQUIRES ports

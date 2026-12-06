@@ -203,6 +203,36 @@ target_include_directories(test_factory_ui PRIVATE "${PRESENTATION}/include")
 target_compile_options(test_factory_ui PRIVATE -UNDEBUG)
 target_link_libraries(test_factory_ui PRIVATE lvgl m)
 add_test(NAME factory_ui COMMAND test_factory_ui)
+
+# XiaoZhi menu name card: real Flash image descriptors, LVGL allocator/timer
+# stability over repeated open/close, and a PPM frame captured for an
+# independent QR decode check.
+add_executable(test_card_ui test_card_ui.c
+    "${PRESENTATION}/src/ui_theme.c" "${PRESENTATION}/src/ui_card.c"
+    "${PASSPORT_FONT_DIR}/ui_font_body.c" "${PASSPORT_FONT_DIR}/ui_font_title.c"
+    "${PASSPORT_FONT_DIR}/ui_font_caption.c"
+    "${PRESENTATION}/src/lv_font_cn_16.c" "${PRESENTATION}/src/lv_font_cn_24.c"
+    "${PRESENTATION}/src/passport_font_blocks.c" "${PRESENTATION}/vendor/puff/puff.c")
+target_include_directories(test_card_ui PRIVATE "${PRESENTATION}/include")
+target_compile_options(test_card_ui PRIVATE -UNDEBUG)
+target_link_libraries(test_card_ui PRIVATE lvgl m ZLIB::ZLIB)
+add_test(NAME card_ui COMMAND test_card_ui)
+set_tests_properties(card_ui PROPERTIES TIMEOUT 20)
+
+# Vocabulary page overlay: production ui_vocab.c plus the same Flash font
+# subsets/fallbacks as the firmware, and the shared wire helper translation unit.
+add_executable(test_vocab_ui test_vocab_ui.c
+    "${PRESENTATION}/src/ui_theme.c" "${PRESENTATION}/src/ui_vocab.c"
+    "${SERVICES}/src/vocab_wire.c"
+    "${PASSPORT_FONT_DIR}/ui_font_body.c" "${PASSPORT_FONT_DIR}/ui_font_title.c"
+    "${PASSPORT_FONT_DIR}/ui_font_answer.c" "${PASSPORT_FONT_DIR}/ui_font_caption.c"
+    "${PRESENTATION}/src/lv_font_cn_16.c" "${PRESENTATION}/src/lv_font_cn_24.c"
+    "${PRESENTATION}/src/passport_font_blocks.c" "${PRESENTATION}/vendor/puff/puff.c")
+target_include_directories(test_vocab_ui PRIVATE "${PRESENTATION}/include" "${SERVICES}/include")
+target_compile_options(test_vocab_ui PRIVATE -UNDEBUG)
+target_link_libraries(test_vocab_ui PRIVATE lvgl m ZLIB::ZLIB)
+add_test(NAME vocab_ui COMMAND test_vocab_ui)
+set_tests_properties(vocab_ui PROPERTIES TIMEOUT 20)
 set_tests_properties(reward_ui factory_ui PROPERTIES TIMEOUT 8)
 
 # Every retained rare glyph is decoded by the same production puff path under

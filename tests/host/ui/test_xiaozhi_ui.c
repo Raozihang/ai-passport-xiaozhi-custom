@@ -271,7 +271,7 @@ static void check_device_settings(void) {
  ui_xiaozhi_update(&v,&face_art);
  ui_xiaozhi_key(UI_PLAY_DOWN,&value);settle();assert(has_text(lv_screen_active(),"返回"));
 #if !XZ_INSTALLER_ENTRY_ENABLED
- const char *cycle[]={"返回","重新配网","调整音量","打断方式","智能体设置","屏幕亮度","休眠时间","检查更新"};
+ const char *cycle[]={"返回","名片","背单词","重新配网","调整音量","打断方式","智能体设置","屏幕亮度","休眠时间","检查更新"};
  ui_xiaozhi_set_installer_status(XZ_INSTALLER_READY);
  for (unsigned i=0;i<sizeof cycle/sizeof cycle[0];++i) {
      settle();bounds(lv_screen_active());
@@ -281,9 +281,8 @@ static void check_device_settings(void) {
      assert(ui_xiaozhi_key(UI_PLAY_UP_HOLD,&value)==UI_XZ_NONE);
      assert(ui_xiaozhi_key(UI_PLAY_DOWN,&value)==UI_XZ_NONE);
  }
- settle();assert(has_text(lv_screen_active(),"4-8/8   上下选择"));
-#endif
- ui_xiaozhi_key(UI_PLAY_OK,&value);settle();assert(has_text(lv_screen_active(),"对话"));
+ settle();assert(has_text(lv_screen_active(),"4-8/10   上下选择"));
+#endif ui_xiaozhi_key(UI_PLAY_OK,&value);settle();assert(has_text(lv_screen_active(),"对话"));
  ui_xiaozhi_close();
 }
 static void check_theme_failure_hints(void) {
@@ -495,6 +494,8 @@ int main(void){
         assert(ui_xiaozhi_key(UI_PLAY_DOWN,&avatar)==UI_XZ_AVATAR&&avatar==2);
         v.avatar=avatar;ui_xiaozhi_update(&v,NULL);settle();ui_xiaozhi_key(UI_PLAY_OK,&avatar);
         ui_xiaozhi_key(UI_PLAY_DOWN,&avatar);ui_xiaozhi_key(UI_PLAY_OK,&avatar);settle();
+        ui_xiaozhi_key(UI_PLAY_UP,&avatar); // last menu row is now 背单词
+        ui_xiaozhi_key(UI_PLAY_UP,&avatar); // then 名片
         ui_xiaozhi_key(UI_PLAY_UP,&avatar);assert(ui_xiaozhi_key(UI_PLAY_OK,&avatar)==UI_XZ_NONE);
         ui_xiaozhi_close();settle();assert(lv_screen_active()==home);
         if(cycle==0)lv_mem_monitor(&first);v.avatar=0;
@@ -537,6 +538,8 @@ int main(void){
     v.phase=XZ_READY;v.restart_required=false;v.revision++;
     ui_xiaozhi_open(&v,NULL);
     ui_xiaozhi_key(UI_PLAY_UP,&avatar);ui_xiaozhi_key(UI_PLAY_OK,&avatar);
+    ui_xiaozhi_key(UI_PLAY_UP,&avatar); // last menu row is now 背单词
+    ui_xiaozhi_key(UI_PLAY_UP,&avatar); // then 名片
     ui_xiaozhi_key(UI_PLAY_UP,&avatar);assert(ui_xiaozhi_key(UI_PLAY_OK,&avatar)==UI_XZ_NONE);
     v.phase=XZ_ERROR;v.restart_required=true;v.revision++;
     ui_xiaozhi_update(&v,NULL);settle();assert(has_text(lv_screen_active(),v.detail));
@@ -612,8 +615,8 @@ int main(void){
     v.phase=XZ_READY;v.code[0]=0;v.revision++;ui_xiaozhi_update(&v,&face_art);settle();
     assert(has_text(lv_screen_active(),"能正常对话就已绑定")&&!has_text(lv_screen_active(),"654321"));
     ui_xiaozhi_key(UI_PLAY_BACK,&avatar);
-    // From agent settings, wrap upwards past Wi-Fi to the last row.
-    for(unsigned n=0;n<4;n++)ui_xiaozhi_key(UI_PLAY_UP,&avatar);
+    // From agent settings, wrap upwards past Wi-Fi and the two overlays to the return row.
+    for(unsigned n=0;n<6;n++)ui_xiaozhi_key(UI_PLAY_UP,&avatar);
     assert(ui_xiaozhi_key(UI_PLAY_OK,&avatar)==UI_XZ_NONE); // Return is conversation, not Plays.
     v.phase=XZ_SPEAK;v.revision++;ui_xiaozhi_update(&v,&face_art);settle();
     assert(ui_xiaozhi_key(UI_PLAY_OK,&avatar)==UI_XZ_INTERRUPT);
