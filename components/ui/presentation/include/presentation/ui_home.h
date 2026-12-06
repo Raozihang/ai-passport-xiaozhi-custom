@@ -20,6 +20,7 @@ typedef enum {
     UI_HOME_PLAYS,     // open the existing plays menu
     UI_HOME_CARD,      // open the name-card overlay
     UI_HOME_VOCAB,     // open the vocabulary overlay
+    UI_HOME_ADS,       // open the WiFi advertisement (own-AP portal) mode
 } ui_home_action_t;
 
 // Builds both pages on first call and loads the heart page.

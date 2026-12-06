@@ -31,5 +31,15 @@ play_test(games "${SERVICES}/src/snake.c" "${SERVICES}/src/game2048.c")
 play_test(play_runtime "${SERVICES}/src/play_runtime.c")
 play_test(vocab_wire "${SERVICES}/src/vocab_wire.c")
 play_test(vocab_cache "${SERVICES}/src/vocab_cache.c" "${SERVICES}/src/vocab_wire.c")
+# WiFi advertisement portal: device-independent half of wifi_ads.c (store,
+# interval parsing, SSID numbering, DNS replies, portal HTML, form decode).
+add_executable(test_wifi_ads test_wifi_ads.c
+    "${REPO}/components/platform/platform_esp32/src/wifi_ads.c")
+target_include_directories(test_wifi_ads PRIVATE
+    "${REPO}/components/platform/platform_esp32/include")
+target_compile_definitions(test_wifi_ads PRIVATE WIFI_ADS_HOST_TEST=1)
+target_compile_options(test_wifi_ads PRIVATE -UNDEBUG)
+add_test(NAME wifi_ads COMMAND test_wifi_ads)
+
 # The test also asserts the session caps declared in xz_vocab.h.
 target_include_directories(test_vocab_wire PRIVATE "${REPO}/components/platform/xiaozhi/include")

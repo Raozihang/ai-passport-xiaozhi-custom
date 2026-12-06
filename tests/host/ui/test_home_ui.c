@@ -101,9 +101,13 @@ int main(void) {
     assert(press(UI_PLAY_UP_DOUBLE) == UI_HOME_NONE && ui_home_selection() == 0);
     assert(press(UI_PLAY_UP_DOUBLE) == UI_HOME_NONE && ui_home_selection() == 3);
     assert(press(UI_PLAY_DOWN) == UI_HOME_NONE && ui_home_selection() == 7);
-    assert(press(UI_PLAY_DOWN) == UI_HOME_NONE && ui_home_selection() == 8);
-    assert(press(UI_PLAY_UP) == UI_HOME_NONE && ui_home_selection() == 4);
-    assert(press(UI_PLAY_UP) == UI_HOME_NONE && ui_home_selection() == 0);
+    assert(press(UI_PLAY_DOWN) == UI_HOME_NONE && ui_home_selection() == 9);
+    assert(press(UI_PLAY_UP) == UI_HOME_NONE && ui_home_selection() == 5);
+    assert(press(UI_PLAY_UP) == UI_HOME_NONE && ui_home_selection() == 1);
+    // Tenth tile: the own-AP WiFi advertisement mode entry.
+    grid_select(9);
+    assert(press(UI_PLAY_OK) == UI_HOME_ADS);
+    assert(press(UI_PLAY_BACK) == UI_HOME_NONE);
     assert(press(UI_PLAY_UP) == UI_HOME_NONE && ui_home_page() == 0);
 
     // Settings page: enter from the grid, leave with OK back to the grid page.

@@ -19,27 +19,27 @@
 #include <string.h>
 #include <time.h>
 
-#define ITEM_COUNT 9
+#define ITEM_COUNT 10
 enum { ITEM_XIAOZHI, ITEM_CARD, ITEM_VOCAB, ITEM_GAME, ITEM_RADIO,
-       ITEM_MUSIC, ITEM_SETTINGS, ITEM_WEATHER, ITEM_ABOUT };
+       ITEM_MUSIC, ITEM_SETTINGS, ITEM_WEATHER, ITEM_ABOUT, ITEM_ADS };
 enum { PAGE_HEART = 0, PAGE_GRID = 1 };
 
 static const char *const item_label[ITEM_COUNT] = {
     "对话", "名片", "单词", "游戏", "电台",
-    "音乐", "设置", "天气", "关于"
+    "音乐", "设置", "天气", "关于", "热点"
 };
 static const char *const item_symbol[ITEM_COUNT] = {
     LV_SYMBOL_AUDIO, LV_SYMBOL_IMAGE, LV_SYMBOL_EDIT, LV_SYMBOL_PLAY,
     LV_SYMBOL_BARS, LV_SYMBOL_VOLUME_MAX, LV_SYMBOL_SETTINGS,
-    LV_SYMBOL_TINT, LV_SYMBOL_LIST
+    LV_SYMBOL_TINT, LV_SYMBOL_LIST, LV_SYMBOL_WIFI
 };
 static const uint32_t item_fill[ITEM_COUNT] = {
     SKIN_BLUE_SOFT, SKIN_PINK_SOFT, SKIN_MINT, 0xFFF0C8,
-    0xE9E2F8, 0xFFE6EE, 0xEDE8F5, 0xFFF3D6, SKIN_LAV_SOFT
+    0xE9E2F8, 0xFFE6EE, 0xEDE8F5, 0xFFF3D6, SKIN_LAV_SOFT, SKIN_MINT
 };
 static const uint32_t item_edge[ITEM_COUNT] = {
     SKIN_BLUE_DEEP, SKIN_PINK_DEEP, SKIN_MINT_DEEP, 0xD9A853,
-    SKIN_LAV_DEEP, SKIN_PINK_DEEP, SKIN_LAV_DEEP, 0xD9A853, SKIN_MINT_DEEP
+    SKIN_LAV_DEEP, SKIN_PINK_DEEP, SKIN_LAV_DEEP, 0xD9A853, SKIN_MINT_DEEP, SKIN_MINT_DEEP
 };
 // XiaoZhi states used by the first static expression set: idle / listening /
 // thinking. The next version animates these from the live voice view.
@@ -340,6 +340,7 @@ static ui_home_action_t activate(void) {
     case ITEM_XIAOZHI: return UI_HOME_XIAOZHI;
     case ITEM_CARD: return UI_HOME_CARD;
     case ITEM_VOCAB: return UI_HOME_VOCAB;
+    case ITEM_ADS: return UI_HOME_ADS;
     case ITEM_SETTINGS: info_open(false); return UI_HOME_NONE;
     case ITEM_ABOUT: info_open(true); return UI_HOME_NONE;
     default: {
@@ -356,18 +357,18 @@ static ui_home_action_t grid_key(ui_play_key_t key) {
     switch (key) {
     case UI_PLAY_UP:
         if (row == 0) { show_page(PAGE_HEART); return UI_HOME_NONE; }
-        H.selection = row == 2 ? 4 : col;
+        H.selection = row == 2 ? (col < 2 ? 4 + col : 7) : col;
         lv_obj_invalidate(H.grid_canvas);
         return UI_HOME_NONE;
     case UI_PLAY_DOWN:
         if (row == 0) H.selection = 4 + col;              // first -> second row
-        else if (row == 1) H.selection = ITEM_COUNT - 1;  // last row has one tile
+        else if (row == 1) H.selection = 8 + (col < 2 ? col : 1); // last row: two tiles
         else H.selection = col;                           // last -> first row
         lv_obj_invalidate(H.grid_canvas);
         return UI_HOME_NONE;
     case UI_PLAY_UP_DOUBLE:
     case UI_PLAY_DOWN_DOUBLE: {
-        unsigned count = row == 2 ? 1 : 4;
+        unsigned count = row == 2 ? 2 : 4;
         int delta = key == UI_PLAY_UP_DOUBLE ? -1 : 1;
         col = (unsigned)(((int)col + delta + (int)count) % (int)count);
         H.selection = row * 4 + col;
