@@ -65,13 +65,20 @@ static unsigned card_opens, card_closes;
 void ui_card_open(void) { assert(lock_depth()); ++card_opens; fake_card_active = true; }
 void ui_card_close(void) { assert(lock_depth()); ++card_closes; fake_card_active = false; }
 bool ui_card_is_active(void) { return fake_card_active; }
-// Vocabulary overlay boundary double: the page itself is covered by the native
-// LVGL test; here only the worker's open/route/close/cancel contract matters.
+// Vocabulary overlay boundary double: the page itself (two phases, random
+// repeat re-insertion, settle/page-end rules) is covered by the native LVGL
+// test; here only the worker's open/route/cancel/event-forwarding contract and
+// the exact data handed to the page matter.
 static bool fake_vocab_active;
 static unsigned vocab_opens, vocab_closes, vocab_fetches, vocab_continues, vocab_cancels;
-static unsigned vocab_next_pages, vocab_retries;
+static unsigned vocab_next_pages, vocab_retries, vocab_page_loads, vocab_results;
+static unsigned vocab_grade_drops;
 static ui_vocab_result_t fake_vocab_result;
-static unsigned vocab_grades, vocab_grade_item[8], vocab_grade_value[8];
+static ui_vocab_grade_t fake_vocab_grade_result;
+static ui_vocab_grade_t applied_vocab_grade;
+static bool fake_vocab_show_items_next_page, fake_vocab_grade_next_page, fake_vocab_dropped_next_page;
+static unsigned vocab_grades, vocab_grade_item[8], vocab_grade_value[8], vocab_grade_familiar[8];
+static bool vocab_grade_fails;
 static int vocab_events;
 static xz_vocab_event_t fake_vocab_event;
 static vocab_item_t *vocab_shown_items, *vocab_freed_items;
@@ -82,22 +89,42 @@ ui_vocab_state_t ui_vocab_state(void) { return fake_vocab_active ? UI_VOCAB_WORD
 ui_vocab_result_t ui_vocab_key(ui_play_key_t key) { (void)key; return fake_vocab_result; }
 void ui_vocab_show_loading(void) {}
 void ui_vocab_show_pairing(const char *code) { assert(lock_depth()); (void)code; }
-void ui_vocab_show_items(vocab_item_t *items, uint16_t count, uint16_t total, uint16_t done,
-                         const char *date, uint16_t offset, uint16_t next_offset) {
+ui_vocab_result_t ui_vocab_show_items(vocab_item_t *items, uint16_t count, uint16_t total,
+                                      uint16_t done, const char *date, uint16_t offset,
+                                      uint16_t next_offset) {
     assert(lock_depth()); (void)total; (void)done; (void)date; (void)offset; (void)next_offset;
     assert(count == 1);
     vocab_shown_items = items;
+    ++vocab_page_loads;
+    ui_vocab_result_t result = {.action = UI_VOCAB_NONE,
+                                .next_page = fake_vocab_show_items_next_page};
+    return result;
 }
 void ui_vocab_show_error(uint8_t error) { assert(lock_depth()); (void)error; }
-void ui_vocab_grade_result(uint16_t done, uint16_t total) { assert(lock_depth()); (void)done; (void)total; }
+ui_vocab_result_t ui_vocab_grade_result(const ui_vocab_grade_t *grade) {
+    assert(lock_depth());
+    applied_vocab_grade = *grade;
+    ++vocab_results;
+    ui_vocab_result_t result = {.action = UI_VOCAB_NONE,
+                                .next_page = fake_vocab_grade_next_page};
+    return result;
+}
+ui_vocab_result_t ui_vocab_grade_dropped(void) {
+    assert(lock_depth());
+    ++vocab_grade_drops;
+    ui_vocab_result_t result = {.action = UI_VOCAB_NONE,
+                                .next_page = fake_vocab_dropped_next_page};
+    return result;
+}
 bool xz_vocab_fetch(void) { assert(lock_depth()); ++vocab_fetches; return true; }
 bool xz_vocab_continue(void) { assert(lock_depth()); ++vocab_continues; return true; }
 bool xz_vocab_next_page(void) { assert(lock_depth()); ++vocab_next_pages; return true; }
 bool xz_vocab_retry(void) { assert(lock_depth()); ++vocab_retries; return true; }
-bool xz_vocab_grade(uint16_t item, uint8_t grade) {
+bool xz_vocab_grade(uint16_t item, uint8_t q, bool familiar) {
     assert(lock_depth() && vocab_grades < 8);
-    vocab_grade_item[vocab_grades] = item; vocab_grade_value[vocab_grades] = grade; ++vocab_grades;
-    return true;
+    vocab_grade_item[vocab_grades] = item; vocab_grade_value[vocab_grades] = q;
+    vocab_grade_familiar[vocab_grades] = familiar ? 1u : 0u; ++vocab_grades;
+    return !vocab_grade_fails;
 }
 bool xz_vocab_poll(xz_vocab_event_t *event) {
     if (vocab_events <= 0) return false;
@@ -271,7 +298,11 @@ static void reset_app(void) {
     fake_card_active=false; card_opens=card_closes=0;
     memset(xz_overlay_press, 0, sizeof xz_overlay_press);
     fake_vocab_active=false; vocab_opens=vocab_closes=vocab_fetches=vocab_continues=vocab_cancels=0;
-    vocab_next_pages=vocab_retries=0;
+    vocab_next_pages=vocab_retries=vocab_page_loads=vocab_results=vocab_grade_drops=0;
+    fake_vocab_show_items_next_page=fake_vocab_grade_next_page=fake_vocab_dropped_next_page=false;
+    vocab_grade_fails=false;
+    memset(&fake_vocab_grade_result,0,sizeof fake_vocab_grade_result);
+    memset(&applied_vocab_grade,0,sizeof applied_vocab_grade);
     vocab_grades=0; vocab_events=0; vocab_shown_items=vocab_freed_items=NULL;
     fake_vocab_result=(ui_vocab_result_t){0}; memset(&fake_vocab_event,0,sizeof fake_vocab_event);
     fake_xz_phase=XZ_READY; resume_setup_after_sleep=false; xz_update_next=false; update_checks=update_backs=0;
@@ -682,38 +713,91 @@ static void vocab_overlay_navigation(void) {
     // 背单词打开后直接发起取词（小智保持运行，不再暂停）。
     assert(fake_vocab_active && vocab_opens==1 && vocab_fetches==1);
     assert(!xz_stop_requests && !xz_restart && fake_xz_running);
-    // Ratings are forwarded with the server item id and grade, and never reach
-    // menu navigation or the voice session.
+    // Two-stage answers are forwarded with the server item id and the q/a pair,
+    // and never reach menu navigation or the voice session.
     memset(xz_key_count, 0, sizeof xz_key_count);
-    fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_GRADE, .item=42, .grade=4};
-    key(fake_ms+120, 0, HAL_BTN_PRESS);            // UP
-    assert(vocab_grades==1 && vocab_grade_item[0]==42 && vocab_grade_value[0]==4);
+    fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_GRADE, .item=42, .q=1, .familiar=false};
+    key(fake_ms+120, 0, HAL_BTN_PRESS);            // UP: 认识 + 下一个
+    assert(vocab_grades==1 && vocab_grade_item[0]==42 && vocab_grade_value[0]==1 && !vocab_grade_familiar[0]);
     assert(!xz_key_count[UI_PLAY_UP]);
-    fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_GRADE, .item=43, .grade=3};
-    key(fake_ms+160, 2, HAL_BTN_PRESS); key(fake_ms+220, 2, HAL_BTN_RELEASE);   // OK
-    assert(vocab_grades==2 && vocab_grade_item[1]==43 && vocab_grade_value[1]==3);
-    fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_GRADE, .item=44, .grade=1};
-    key(fake_ms+260, 1, HAL_BTN_PRESS);            // DOWN
-    assert(vocab_grades==3 && vocab_grade_item[2]==44 && vocab_grade_value[2]==1);
+    fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_GRADE, .item=43, .q=1, .familiar=true};
+    key(fake_ms+220, 0, HAL_BTN_PRESS);            // UP: 太熟悉了
+    assert(vocab_grades==2 && vocab_grade_item[1]==43 && vocab_grade_value[1]==1 && vocab_grade_familiar[1]);
+    fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_GRADE, .item=44, .q=0, .familiar=false};
+    key(fake_ms+320, 1, HAL_BTN_PRESS);            // DOWN: 不认识 + 下一个
+    assert(vocab_grades==3 && vocab_grade_item[2]==44 && vocab_grade_value[2]==0 && !vocab_grade_familiar[2]);
     assert(!xz_key_count[UI_PLAY_DOWN] && !xz_stop_requests && !xz_restart);
     // End of a 25-word page inside a larger daily queue: the app fetches the
     // next page itself (the page already shows loading).
-    fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_GRADE, .item=45, .grade=4,
+    fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_GRADE, .item=45, .q=1, .familiar=true,
                                             .next_page=true};
-    key(fake_ms+280, 0, HAL_BTN_PRESS);
+    key(fake_ms+420, 0, HAL_BTN_PRESS);
     assert(vocab_grades==4 && vocab_next_pages==1 && vocab_retries==0);
+    // A /grade result is forwarded with the full two-stage payload (the app
+    // supplies the repeat-placement entropy), and its page-end can page on.
+    memset(&fake_vocab_event, 0, sizeof fake_vocab_event);
+    fake_vocab_event.kind = XZ_VOCAB_EVENT_GRADED;
+    fake_vocab_event.ok = 1;
+    fake_vocab_event.item = 45;
+    fake_vocab_event.pass_count = 2;
+    fake_vocab_event.done = 7;
+    fake_vocab_event.total = 100;
+    fake_vocab_event.passed = 0;
+    fake_vocab_event.need_repeat = 1;
+    fake_vocab_grade_next_page = true;
+    vocab_events = 1;
+    key(fake_ms+520, 0, HAL_BTN_RELEASE);
+    assert(vocab_results==1 && applied_vocab_grade.ok);
+    assert(applied_vocab_grade.item==45 && applied_vocab_grade.pass_count==2);
+    assert(applied_vocab_grade.done==7 && applied_vocab_grade.total==100);
+    assert(!applied_vocab_grade.passed && applied_vocab_grade.need_repeat);
+    assert(applied_vocab_grade.random==17);        // fake esp_random()
+    assert(vocab_next_pages==2 && vocab_grades==4);
+    fake_vocab_grade_next_page = false;
+    // A failed POST result still reaches the page (ok=false) so its pending
+    // answer counter drains instead of waiting for a reply that never comes.
+    memset(&fake_vocab_event, 0, sizeof fake_vocab_event);
+    fake_vocab_event.kind = XZ_VOCAB_EVENT_GRADED;
+    vocab_events = 1;
+    key(fake_ms+620, 0, HAL_BTN_RELEASE);
+    assert(vocab_results==2 && !applied_vocab_grade.ok);
+    // A whole page whose words were already passed is replaced by the next one
+    // from the READY handler itself.
+    memset(&fake_vocab_event, 0, sizeof fake_vocab_event);
+    fake_vocab_event.kind = XZ_VOCAB_EVENT_READY;
+    fake_vocab_event.items = malloc(sizeof(vocab_item_t));
+    fake_vocab_event.count = 1;
+    assert(fake_vocab_event.items);
+    fake_vocab_show_items_next_page = true;
+    vocab_events = 1;
+    key(fake_ms+720, 0, HAL_BTN_RELEASE);
+    assert(vocab_page_loads==1 && vocab_shown_items==fake_vocab_event.items);
+    assert(vocab_next_pages==3);
+    free(vocab_shown_items); vocab_shown_items = NULL;
+    fake_vocab_show_items_next_page = false;
+    // An answer that cannot even be queued (full/asynchronous worker gone) is
+    // resolved locally so the page settles instead of stalling.
+    vocab_grade_fails = true;
+    fake_vocab_dropped_next_page = true;
+    fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_GRADE, .item=46, .q=1, .familiar=false};
+    key(fake_ms+820, 0, HAL_BTN_PRESS);
+    assert(vocab_grade_drops==1 && vocab_next_pages==4);
+    vocab_grade_fails = false;
+    fake_vocab_dropped_next_page = false;
     // Retry and pairing-continue actions call the client, not the menu.
     fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_RETRY};
-    key(fake_ms+320, 2, HAL_BTN_PRESS); key(fake_ms+380, 2, HAL_BTN_RELEASE);
+    key(fake_ms+920, 2, HAL_BTN_PRESS); key(fake_ms+980, 2, HAL_BTN_RELEASE);
     assert(vocab_retries==1 && vocab_fetches==1);
     fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_CONTINUE};
-    key(fake_ms+420, 2, HAL_BTN_PRESS); key(fake_ms+480, 2, HAL_BTN_RELEASE);
+    key(fake_ms+1080, 2, HAL_BTN_PRESS); key(fake_ms+1140, 2, HAL_BTN_RELEASE);
     assert(vocab_continues==1);
-    // Long confirm exits the page and cancels in-flight results.
+    // Long confirm exits the page and cancels in-flight results (never grades).
     fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_EXIT};
+    unsigned grades_before_exit = vocab_grades;
     memset(xz_key_count, 0, sizeof xz_key_count);
-    key(fake_ms+520, 2, HAL_BTN_PRESS); key(fake_ms+1000, 2, HAL_BTN_LONG);
+    key(fake_ms+1240, 2, HAL_BTN_PRESS); key(fake_ms+1720, 2, HAL_BTN_LONG);
     assert(!fake_vocab_active && vocab_closes==1 && vocab_cancels==1 && !xz_key_count[UI_PLAY_BACK]);
+    assert(vocab_grades==grades_before_exit);      // long-OK never submits an answer
     assert(!xz_stop_requests && !xz_restart && fake_xz_running);   // 语音不受影响
     // A READY event that raced with closing is freed, not applied or leaked.
     vocab_events=1; memset(&fake_vocab_event,0,sizeof fake_vocab_event);
@@ -755,9 +839,9 @@ static void chat_hold_shortcuts(void) {
     assert(fake_vocab_active && vocab_opens==1 && vocab_fetches==1);
     assert(!xz_stop_requests && fake_xz_running);
     // 背单词页里方向键按住产生的 LONG 不会重复评分或误退出。
-    fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_GRADE, .item=7, .grade=4};
+    fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_GRADE, .item=7, .q=0, .familiar=true};
     key(fake_ms+3000, 0, HAL_BTN_PRESS);
-    assert(vocab_grades==1 && vocab_grade_item[0]==7 && vocab_grade_value[0]==4);
+    assert(vocab_grades==1 && vocab_grade_item[0]==7 && vocab_grade_value[0]==0 && vocab_grade_familiar[0]);
     key(fake_ms+3900, 0, HAL_BTN_LONG);
     assert(fake_vocab_active && vocab_grades==1 && vocab_closes==0);
     // 长按确定退出背单词；语音一直保持运行，不发 stop/start。

@@ -6,6 +6,14 @@
 // timer or animation. The page frees its item array when it closes, so a
 // repeated visit does not leave anything behind.
 //
+// Each word has two phases: blind (word/phonetic only; UP=认识 DOWN=不认识, no
+// request) and reveal (gloss visible; UP=太熟悉了 DOWN=下一个, one /grade POST).
+// The page never waits for the network: it advances immediately and keeps a
+// small "answers outstanding" counter. When the queue of a page runs out it
+// waits for those answers before asking the app for the next /session page, so
+// a need_repeat word is re-inserted into this page's remaining queue (random
+// slot, never immediately adjacent) and shown before paging on.
+//
 // Chinese glyphs come from the existing ui_font_* subsets plus their GB2312
 // fallbacks; the big word uses the Latin-only ui_font_answer (or ui_font_body
 // for words longer than one line), and the IPA string has already been
@@ -33,18 +41,30 @@ enum {
 };
 
 #define VOCAB_WORD_FONT_MAX 12           // longer words use ui_font_body, not the 24px face
+#define VOCAB_REPEAT_FLAG 0x8000u        // queue entry: a re-inserted occurrence
+#define VOCAB_PASS_TARGET 3              // recognitions the server needs per word
 
-static const char *const HINT_WORD = "上键熟知 · 下键认识 · 确定忘记";
+static const char *const HINT_BLIND = "上键 认识 · 下键 不认识";
+static const char *const HINT_REVEAL = "上键 太熟悉了 · 下键 下一个";
 
 static struct {
     bool active;
     ui_vocab_state_t state;
     lv_obj_t *screen, *previous;
     lv_obj_t *title, *progress, *word, *phonetic, *hint, *status, *gloss, *message;
-    vocab_item_t *items;
-    uint16_t count, index, total, learned;
+    vocab_item_t *items;                 // this /session page, as received (owned)
+    uint16_t item_count;                 // page slots (including already-passed ones)
+    uint16_t order[UI_VOCAB_QUEUE_MAX];  // queue of page slots; high bit = repeat
+    uint8_t passes[UI_VOCAB_PAGE_MAX];   // per page slot: recognitions today
+    uint8_t repeats[UI_VOCAB_PAGE_MAX];  // per page slot: local re-insertions done
+    uint16_t count, index;               // queue length and the slot being shown
+    uint16_t total, learned;             // learned = distinct words passed today
     uint16_t page_offset, next_offset;   // server pagination for the current page
     bool more;                           // more pages remain after this one
+    bool revealed;                       // blind phase done; gloss is visible
+    uint8_t q;                           // blind answer: 1 = 认识, 0 = 不认识
+    uint8_t outstanding;                 // submitted answers without a /grade result
+    bool settling;                       // page body done; waiting for those results
 } S;
 
 static void screen_loaded(lv_event_t *event) {
@@ -112,14 +132,22 @@ static void show_done(void) {
     S.state = UI_VOCAB_DONE;
 }
 
+static void set_status(void) {
+    lv_label_set_text_fmt(S.status, "已学 %u", (unsigned)S.learned);
+}
+
 static void show_word(void) {
-    if (!S.active) return;
+    if (!S.active || !S.count) return;
     reset_word_style();
-    const vocab_item_t *item = &S.items[S.index];
+    uint16_t slot = S.order[S.index] & ~VOCAB_REPEAT_FLAG;
+    const vocab_item_t *item = &S.items[slot];
+    S.revealed = false;
+    S.q = 0;
     lv_obj_remove_flag(S.word, LV_OBJ_FLAG_HIDDEN);
     set_visible(S.progress, true);
     set_visible(S.phonetic, item->p[0] != '\0');
-    set_visible(S.gloss, item->t[0] != '\0');
+    // Blind phase: never render the meaning (and no hidden-but-painted label).
+    set_visible(S.gloss, false);
     set_visible(S.message, false);
     set_visible(S.hint, true);
     set_visible(S.status, true);
@@ -129,12 +157,32 @@ static void show_word(void) {
                                0);
     lv_label_set_text(S.word, item->w);
     lv_label_set_text(S.phonetic, item->p);
-    lv_label_set_text(S.gloss, item->t);
-    unsigned position = (unsigned)S.page_offset + S.index + 1;
+    lv_label_set_text(S.gloss, "");
+    // The page-slot position is exact even when repeats are interleaved: a
+    // repeat keeps the position of the word it repeats.
+    unsigned position = (unsigned)S.page_offset + slot + 1;
+    if (position > S.total) position = S.total;
     lv_label_set_text_fmt(S.progress, "%u/%u", position, (unsigned)S.total);
-    lv_label_set_text_fmt(S.status, "已学 %u", (unsigned)S.learned);
-    lv_label_set_text(S.hint, HINT_WORD);
+    set_status();
+    if (S.passes[slot])
+        lv_label_set_text_fmt(S.hint, "%s\n已认对 %u/%u", HINT_BLIND,
+                              (unsigned)S.passes[slot], VOCAB_PASS_TARGET);
+    else
+        lv_label_set_text(S.hint, HINT_BLIND);
     S.state = UI_VOCAB_WORD;
+}
+
+// Second phase: the user answered 认识/不认识 blindly; show the meaning and let
+// them choose 下一个 or 太熟悉了. No request is sent in the blind phase.
+static void reveal_word(uint8_t q) {
+    if (!S.active || S.state != UI_VOCAB_WORD || S.revealed) return;
+    uint16_t slot = S.order[S.index] & ~VOCAB_REPEAT_FLAG;
+    const vocab_item_t *item = &S.items[slot];
+    S.q = q;
+    S.revealed = true;
+    set_visible(S.gloss, item->t[0] != '\0');
+    lv_label_set_text(S.gloss, item->t);
+    lv_label_set_text(S.hint, HINT_REVEAL);
 }
 
 void ui_vocab_open(void) {
@@ -227,59 +275,157 @@ void ui_vocab_show_error(uint8_t error) {
     S.state = UI_VOCAB_ERROR;
 }
 
-void ui_vocab_show_items(vocab_item_t *items, uint16_t count, uint16_t total, uint16_t done,
-                         const char *date, uint16_t offset, uint16_t next_offset) {
+ui_vocab_result_t ui_vocab_show_items(vocab_item_t *items, uint16_t count, uint16_t total,
+                                      uint16_t done, const char *date, uint16_t offset,
+                                      uint16_t next_offset) {
     (void)date;
+    ui_vocab_result_t result = {.action = UI_VOCAB_NONE};
     if (!S.active) {
         free(items);
-        return;
+        return result;
     }
     if (S.items) free(S.items);
+    uint16_t page_count = count > UI_VOCAB_PAGE_MAX ? UI_VOCAB_PAGE_MAX : count;
     S.items = items;
-    S.count = count;
+    S.item_count = items ? page_count : 0;
+    S.count = 0;
     S.index = 0;
     S.learned = done;
     S.total = total;
     S.page_offset = offset;
     S.next_offset = next_offset;
-    if (S.total < offset + count) S.total = (uint16_t)(offset + count);
+    S.outstanding = 0;
+    S.settling = false;
+    S.revealed = false;
+    S.q = 0;
+    memset(S.passes, 0, sizeof S.passes);
+    memset(S.repeats, 0, sizeof S.repeats);
+    if (S.total < (unsigned)offset + page_count) S.total = (uint16_t)(offset + page_count);
     // The page is complete but the daily queue continues on a later page.
-    S.more = count > 0 && next_offset > offset && next_offset < S.total;
-    if (!count || !items) {
+    S.more = next_offset > offset && next_offset < S.total;
+    if (S.items) {
+        for (uint16_t i = 0; i < S.item_count; ++i) {
+            S.passes[i] = S.items[i].pass_count;
+            // Already passed today: the server keeps it in the frozen queue, but
+            // showing it again would be a duplicate (e.g. after a local repeat).
+            if (S.items[i].passed) continue;
+            S.order[S.count++] = i;
+        }
+    }
+    if (!S.count) {
         if (!S.total) S.total = done;
+        if (S.more) {
+            // Every word of this page was already done: silently take the next.
+            result.next_page = true;
+            show_loading();
+            return result;
+        }
         show_done();
-        return;
+        return result;
     }
     if (S.total < 1) S.total = 1;
     show_word();
+    return result;
 }
 
-void ui_vocab_grade_result(uint16_t done, uint16_t total) {
-    if (!S.active) return;
-    if (done > S.learned) S.learned = done;
-    if (total > S.total) S.total = total;
-    if (S.state == UI_VOCAB_WORD) lv_label_set_text_fmt(S.status, "已学 %u", (unsigned)S.learned);
+// Re-insert the answered word into this page's remaining queue. The slot is at
+// least one word past the current one (random), and each word is re-inserted at
+// most UI_VOCAB_REPEAT_MAX times per visit so a user who keeps answering
+// 不认识 cannot loop on one word.
+static void insert_repeat(uint16_t item, uint8_t pass_count, uint32_t random) {
+    // While settling the page body is gone but the queue is still the same page:
+    // a late need_repeat is appended after the last word (position count).
+    if (!S.items || (S.state != UI_VOCAB_WORD && !S.settling)) return;
+    int slot = -1;
+    for (uint16_t i = 0; i < S.item_count; ++i)
+        if (S.items[i].i == item) {
+            slot = (int)i;
+            break;
+        }
+    if (slot < 0) return;
+    if (pass_count > S.passes[slot]) S.passes[slot] = pass_count;
+    if (S.repeats[slot] >= UI_VOCAB_REPEAT_MAX) return;
+    if (S.count >= UI_VOCAB_QUEUE_MAX) return;
+    uint16_t low = (uint16_t)(S.index + 1);
+    if (low > S.count) low = S.count;
+    uint16_t span = (uint16_t)(S.count - low) + 1;
+    uint16_t pos = span > 1 ? (uint16_t)(low + random % span) : low;
+    memmove(&S.order[pos + 1], &S.order[pos], (size_t)(S.count - pos) * sizeof S.order[0]);
+    S.order[pos] = (uint16_t)(slot | VOCAB_REPEAT_FLAG);
+    ++S.count;
+    ++S.repeats[slot];
 }
 
-static ui_vocab_result_t grade_word(uint8_t grade) {
-    ui_vocab_result_t result = {.action = UI_VOCAB_GRADE, .item = S.items[S.index].i,
-                                .grade = grade};
+// The page body is done. Show a re-inserted repeat if one was queued while the
+// answers were in flight, otherwise ask for the next page or finish the day.
+static ui_vocab_result_t finish_page(void) {
+    ui_vocab_result_t result = {.action = UI_VOCAB_NONE};
+    S.settling = false;
+    if (S.index < S.count) {
+        show_word();
+        return result;
+    }
+    if (S.more) {
+        result.next_page = true;
+        show_loading();
+        return result;
+    }
+    show_done();
+    return result;
+}
+
+ui_vocab_result_t ui_vocab_grade_result(const ui_vocab_grade_t *grade) {
+    ui_vocab_result_t result = {.action = UI_VOCAB_NONE};
+    if (!S.active || !grade) return result;
+    if (S.outstanding) --S.outstanding;
+    if (grade->ok) {
+        // Progress is server-authoritative: done counts distinct passed words.
+        if (grade->done > S.learned) S.learned = grade->done;
+        if (grade->total > S.total) S.total = grade->total;
+        if (grade->need_repeat && !grade->passed)
+            insert_repeat(grade->item, (uint8_t)(grade->pass_count > VOCAB_PASS_TARGET
+                                                     ? VOCAB_PASS_TARGET
+                                                     : grade->pass_count),
+                          grade->random);
+        if (S.state == UI_VOCAB_WORD) set_status();
+    }
+    if (S.settling && !S.outstanding) return finish_page();
+    return result;
+}
+
+ui_vocab_result_t ui_vocab_grade_dropped(void) {
+    ui_vocab_result_t result = {.action = UI_VOCAB_NONE};
+    if (!S.active) return result;
+    if (S.outstanding) --S.outstanding;
+    if (S.settling && !S.outstanding) return finish_page();
+    return result;
+}
+
+static ui_vocab_result_t answer_word(bool familiar) {
+    if (!S.active || !S.count) {
+        ui_vocab_result_t none = {.action = UI_VOCAB_NONE};
+        return none;
+    }
+    uint16_t slot = S.order[S.index] & ~VOCAB_REPEAT_FLAG;
+    ui_vocab_result_t result = {.action = UI_VOCAB_GRADE, .item = S.items[slot].i,
+                                .q = S.q, .familiar = familiar};
     // Advance immediately: the POST happens in the background and the page must
     // never wait for the network.
-    if (S.learned < 0xFFFF) ++S.learned;
+    if (S.outstanding < 0xFF) ++S.outstanding;
     ++S.index;
     if (S.index >= S.count) {
-        // A page ends inside a larger daily queue: show "加载中…" and let the
-        // app fetch the next page; otherwise the day is complete.
-        if (S.more) {
-            result.next_page = true;
+        if (S.outstanding) {
+            // Wait for the answers of this page before deciding whether a
+            // repeat must be shown or the next /session page is needed.
+            S.settling = true;
             show_loading();
-        } else {
-            show_done();
+            return result;
         }
-    } else {
-        show_word();
+        ui_vocab_result_t end = finish_page();
+        result.next_page = end.next_page;
+        return result;
     }
+    show_word();
     return result;
 }
 
@@ -293,11 +439,17 @@ ui_vocab_result_t ui_vocab_key(ui_play_key_t key) {
     if (!S.active) return none;
     switch (S.state) {
     case UI_VOCAB_WORD:
-        // 上=熟知(Easy 4)，下=认识(Good 3)，确定短按=忘记(Again 1)。
-        // 长按确定在 app_plays 里转成 UI_PLAY_BACK，只退出、绝不评分。
-        if (key == UI_PLAY_UP) return grade_word(4);
-        if (key == UI_PLAY_DOWN) return grade_word(3);
-        if (key == UI_PLAY_OK) return grade_word(1);
+        // Two phases: blind (UP=认识, DOWN=不认识, gloss hidden, no request)
+        // then reveal (UP=太熟悉了, DOWN=下一个, sends q + familiar). A short
+        // OK does nothing: there are no three-way rating keys anymore.
+        if (!S.revealed) {
+            if (key == UI_PLAY_UP) { reveal_word(1); return none; }
+            if (key == UI_PLAY_DOWN) { reveal_word(0); return none; }
+            if (key == UI_PLAY_BACK) return exit_page();
+            return none;
+        }
+        if (key == UI_PLAY_UP) return answer_word(true);
+        if (key == UI_PLAY_DOWN) return answer_word(false);
         if (key == UI_PLAY_BACK) return exit_page();
         return none;
     case UI_VOCAB_DONE:
@@ -319,6 +471,7 @@ ui_vocab_result_t ui_vocab_key(ui_play_key_t key) {
         if (key == UI_PLAY_BACK) return exit_page();
         return none;
     case UI_VOCAB_LOADING:
+        // Includes the settle window: only the long-press exit is accepted.
         if (key == UI_PLAY_BACK) return exit_page();
         return none;
     case UI_VOCAB_CLOSED:

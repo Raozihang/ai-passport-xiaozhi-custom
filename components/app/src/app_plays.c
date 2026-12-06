@@ -74,14 +74,35 @@ static int16_t mic_frame[320];
 // network task nor the voice worker ever waits on TLS. READY carries a malloc'd
 // item array: the page takes ownership, or we free it when the page was closed
 // while the request was in flight.
+// The page asks for the next /session page itself when it is done with a page:
+// either from a key press (no answers in flight) or from the last pending
+// /grade result applied here. A failed request shows the retry/exit error page.
+static void vocab_next_page(void) {
+    if (!xz_vocab_next_page()) ui_vocab_show_error(VOCAB_ERROR_SERVICE);
+}
 static void vocab_apply_event(const xz_vocab_event_t *event) {
     switch (event->kind) {
     case XZ_VOCAB_EVENT_PAIRING: ui_vocab_show_pairing(event->code); break;
-    case XZ_VOCAB_EVENT_READY:
-        ui_vocab_show_items(event->items, event->count, event->total, event->done, event->date,
-                            event->offset, event->next_offset);
+    case XZ_VOCAB_EVENT_READY: {
+        ui_vocab_result_t result =
+            ui_vocab_show_items(event->items, event->count, event->total, event->done,
+                                event->date, event->offset, event->next_offset);
+        if (result.next_page) vocab_next_page();
         break;
-    case XZ_VOCAB_EVENT_GRADED: ui_vocab_grade_result(event->done, event->total); break;
+    }
+    case XZ_VOCAB_EVENT_GRADED: {
+        ui_vocab_grade_t grade = {.ok = event->ok != 0,
+                                  .item = event->item,
+                                  .pass_count = event->pass_count,
+                                  .done = event->done,
+                                  .total = event->total,
+                                  .passed = event->passed != 0,
+                                  .need_repeat = event->need_repeat != 0,
+                                  .random = esp_random()};
+        ui_vocab_result_t result = ui_vocab_grade_result(&grade);
+        if (result.next_page) vocab_next_page();
+        break;
+    }
     case XZ_VOCAB_EVENT_ERROR: ui_vocab_show_error(event->error); break;
     default: break;
     }
@@ -339,19 +360,25 @@ static void button(const play_event_t *event) {
             return;
         }
         if (ui_vocab_is_active()) {
-            // 背单词覆盖页：上=熟知、下=认识、确定短按=忘记，长按确定退出；页面
-            // 自己推进到下一个词，评分只投递到后台队列，绝不等网络。
+            // 背单词覆盖页：阶段1 上=认识/下=不认识（不评分），阶段2 上=太熟悉了/
+            // 下=下一个；长按确定退出。页面自己推进到下一个词，作答只投递到后台
+            // 队列、绝不等网络；need_repeat 的词由页面随机插回本页剩余队列。
             if (kind == HAL_BTN_PRESS && index < 2) xz_overlay_press[index] = true;
             ui_vocab_result_t result = ui_vocab_key(key);
             switch (result.action) {
-            case UI_VOCAB_GRADE:
-                if (!xz_vocab_grade(result.item, result.grade))
-                    ESP_LOGW(TAG, "背单词评分队列已满，丢弃 i=%u", result.item);
+            case UI_VOCAB_GRADE: {
+                if (!xz_vocab_grade(result.item, result.q, result.familiar)) {
+                    ESP_LOGW(TAG, "背单词作答队列已满，丢弃 i=%u", result.item);
+                    // Resolve the answer locally so the page never waits for a
+                    // result that was never queued.
+                    ui_vocab_result_t dropped = ui_vocab_grade_dropped();
+                    if (dropped.next_page) vocab_next_page();
+                }
                 // The page just ended inside a larger daily queue: fetch the
                 // next 25-word page. The page already shows "加载中…".
-                if (result.next_page && !xz_vocab_next_page())
-                    ui_vocab_show_error(VOCAB_ERROR_SERVICE);
+                if (result.next_page) vocab_next_page();
                 break;
+            }
             case UI_VOCAB_EXIT:
                 ui_vocab_close();
                 xz_vocab_cancel();

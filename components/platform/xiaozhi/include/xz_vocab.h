@@ -29,17 +29,31 @@ bool xz_vocab_token(char token[XZ_VOCAB_TOKEN_BYTES]);
 #define XZ_VOCAB_MAX_ITEMS 25
 #define XZ_VOCAB_PAGE_LIMIT 25
 
+// Repeat handling lives in the page, not here: a need_repeat=true answer is
+// re-inserted by the UI into today's remaining queue at a random later slot.
+// The queue above the page (GET /session) is the only source of words, and
+// items the server reports as already passed are skipped by the page.
 typedef enum {
     XZ_VOCAB_EVENT_PAIRING = 0,  // code[] holds the pairing code
     XZ_VOCAB_EVENT_READY,        // items[]/count/total/done; caller owns items
-    XZ_VOCAB_EVENT_GRADED,       // done/total from POST /grade
+    XZ_VOCAB_EVENT_GRADED,       // one /grade answer finished (ok=false on failure)
     XZ_VOCAB_EVENT_ERROR,        // error holds VOCAB_ERROR_*
 } xz_vocab_event_kind_t;
 
 typedef struct {
     uint8_t kind;                // xz_vocab_event_kind_t
     uint8_t error;               // vocab_error_t
-    uint16_t count, total, done;
+    // GRADED: the POST succeeded and its 200 body parsed. A failed POST is still
+    // delivered (ok=0) so the page can resolve its pending-answer counter and
+    // never stalls waiting for a reply that will not come.
+    uint8_t ok;
+    uint8_t passed;              // GRADED: this word is done for today
+    uint8_t need_repeat;         // GRADED: show this word again later today
+    uint16_t item;               // GRADED: word index this answer belongs to
+    uint16_t pass_count;         // GRADED: per-word recognitions today (0..3)
+    uint16_t count;              // READY: words in this page
+    uint16_t total;              // READY/GRADED: today's queue length
+    uint16_t done;               // READY/GRADED: distinct words passed today
     uint16_t offset, next_offset; // READY: page start and the next page to fetch
     char code[8];
     char date[12];
@@ -60,9 +74,10 @@ bool xz_vocab_next_page(void);
 // Error page confirm: retry the page that failed, not the first page.
 bool xz_vocab_retry(void);
 
-// Queue one rating (4 = Easy, 3 = Good, 1 = Again). Never blocks; returns false
-// when the small retry queue is full (the rating is then dropped and logged).
-bool xz_vocab_grade(uint16_t item, uint8_t grade);
+// Queue one answer: q=1 "认识" / q=0 "不认识" from the blind phase, plus
+// familiar=1 when the reveal phase chose "太熟悉了". Never blocks; returns
+// false when the small retry queue is full (the answer is then dropped/logged).
+bool xz_vocab_grade(uint16_t item, uint8_t q, bool familiar);
 
 // Non-blocking drain of finished network events. READY transfers item ownership.
 bool xz_vocab_poll(xz_vocab_event_t *event);

@@ -23,8 +23,11 @@
 
 // Vocabulary API client. Everything that can block (NVS, DNS, TLS, cJSON) runs
 // on its own task; the LVGL/voice worker only exchanges small events with it.
-// A failed fetch is reported to the page, while a failed rating is only logged:
-// the page has already advanced and must stay responsive.
+// A failed fetch is reported to the page. An answer always ends in a GRADED
+// event too (ok=false when the POST failed): the page advances immediately and
+// keeps scoring/advancement independent from the network, but it does hold the
+// page transition until the pending answers are resolved so a need_repeat word
+// can be re-inserted before the next /session page is fetched.
 //
 // Transport note: the primary channel is the direct origin IP on its dedicated
 // plain-HTTP port 8443 (available regardless of Cloudflare's port-80 policy and
@@ -38,7 +41,7 @@
 #define VOCAB_NS "vocab"
 #define VOCAB_TASK_STACK 8192            // TLS handshake + cJSON need real stack
 #define VOCAB_TASK_PRIORITY 4
-#define VOCAB_EVENT_DEPTH 4
+#define VOCAB_EVENT_DEPTH 8             // one result per queued answer must land
 #define VOCAB_CTRL_DEPTH 2
 #define VOCAB_GRADE_DEPTH 8
 #define VOCAB_RAW_BODY_CAP 512           // /device and /grade responses
@@ -49,7 +52,8 @@ typedef struct {
 } vocab_cmd_t;
 typedef struct {
     uint16_t item;
-    uint8_t grade;
+    uint8_t q;        // 1 = 盲判时选了“认识”, 0 = “不认识”
+    bool familiar;    // 释义阶段选了“太熟悉了”
 } vocab_grade_cmd_t;
 
 typedef struct {
@@ -178,8 +182,19 @@ static void post_ready(vocab_item_t *items, uint16_t count, uint16_t total, uint
     post_event(&event);
 }
 
-static void post_graded(uint16_t done, uint16_t total) {
-    xz_vocab_event_t event = {.kind = XZ_VOCAB_EVENT_GRADED, .done = done, .total = total};
+// Every answer resolves here, success or not: the page keeps a "waiting for
+// results" counter so it can finish a page only after the outstanding answers
+// are known (a need_repeat word must be re-shown before the next page).
+static void post_graded(uint16_t item, bool ok, uint16_t pass_count, bool passed,
+                        bool need_repeat, uint16_t done, uint16_t total) {
+    xz_vocab_event_t event = {.kind = XZ_VOCAB_EVENT_GRADED,
+                              .ok = ok ? 1 : 0,
+                              .item = item,
+                              .pass_count = pass_count,
+                              .passed = passed ? 1 : 0,
+                              .need_repeat = need_repeat ? 1 : 0,
+                              .done = done,
+                              .total = total};
     post_event(&event);
 }
 
@@ -390,6 +405,15 @@ static int json_int(const cJSON *root, const char *key, int fallback) {
     return cJSON_IsNumber(item) ? item->valueint : fallback;
 }
 
+// Flags arrive as JSON booleans; older/newer servers may encode them as 0/1
+// integers, and a missing key must not read as a hard failure.
+static bool json_flag(const cJSON *root, const char *key, bool fallback) {
+    const cJSON *item = json_object(root, key);
+    if (cJSON_IsBool(item)) return cJSON_IsTrue(item);
+    if (cJSON_IsNumber(item)) return item->valueint != 0;
+    return fallback;
+}
+
 static const char *json_string(const cJSON *root, const char *key) {
     const cJSON *item = json_object(root, key);
     return cJSON_IsString(item) && item->valuestring ? item->valuestring : NULL;
@@ -508,6 +532,9 @@ static int parse_session(const char *body, uint16_t request_offset, vocab_item_t
                 vocab_phonetic_ascii(json_string(item, "p"), dst->p, sizeof dst->p);
                 vocab_utf8_copy(dst->t, sizeof dst->t, json_string(item, "t"),
                                 sizeof dst->t - 1);
+                int passes = json_int(item, "pass_count", 0);
+                dst->pass_count = (uint8_t)(passes < 0 ? 0 : passes > 3 ? 3 : passes);
+                dst->passed = json_flag(item, "passed", false);
                 ++used;
             }
         }
@@ -598,38 +625,62 @@ static void fetch_session(uint16_t offset) {
     post_ready(items, count, total, done, date, page_at, next);
 }
 
-static void submit_grade(uint16_t item, uint8_t grade) {
+// The two-stage answer. The server derives the final rating from q + a:
+// q=1&next => Good, q=0&next => Again, familiar => Easy. The 200 body also
+// carries the per-word learning state (pass_count/passed/need_repeat) and the
+// day's passed count, which the page uses for progress and repeat re-insertion.
+// Every outcome is reported as a GRADED event (ok=false included) so the page's
+// pending-answer counter always drains.
+static void submit_grade(uint16_t item, uint8_t q, bool familiar) {
     identity_load();
-    if (!s_token[0]) return;
-    char request[144];
-    snprintf(request, sizeof request, "{\"token\":\"%s\",\"i\":%u,\"g\":%u}", s_token,
-             (unsigned)item, (unsigned)grade);
+    if (!s_token[0]) {
+        ESP_LOGW(TAG, "无 token，无法提交作答 i=%u", item);
+        post_graded(item, false, 0, false, false, 0, 0);
+        return;
+    }
+    char request[176];
+    snprintf(request, sizeof request, "{\"token\":\"%s\",\"i\":%u,\"q\":%u,\"a\":\"%s\"}",
+             s_token, (unsigned)item, (unsigned)q, familiar ? "familiar" : "next");
     // The attempt plan already retries both schemes, so no extra outer retry is
-    // needed. A 4xx is the server rejecting the rating and is not retried.
+    // needed. A 4xx is the server rejecting the answer and is not retried.
     char body[VOCAB_RAW_BODY_CAP];
     http_rx_t rx = {.body = body, .cap = sizeof body};
     int status = vocab_request("/grade", request, &rx);
     if (status == 200) {
         cJSON *root = cJSON_Parse(body);
-        if (root) {
-            int done = json_int(root, "done", -1);
-            int total = json_int(root, "total", -1);
-            cJSON_Delete(root);
-            if (done >= 0 && total >= 0)
-                post_graded((uint16_t)(done > 0xFFFF ? 0xFFFF : done),
-                            (uint16_t)(total > 0xFFFF ? 0xFFFF : total));
-        } else {
-            (void)vocab_parse_error("grade 响应");   // log only: the page already advanced
+        if (!root) {
+            (void)vocab_parse_error("grade 响应");   // page resolves without repeat
+            post_graded(item, false, 0, false, false, 0, 0);
+            return;
         }
+        bool ok = json_flag(root, "ok", true);
+        int pass_count = json_int(root, "pass_count", 0);
+        int done = json_int(root, "done", 0);
+        int total = json_int(root, "total", 0);
+        bool passed = json_flag(root, "passed", false);
+        bool need_repeat = json_flag(root, "need_repeat", false);
+        cJSON_Delete(root);
+        if (pass_count < 0) pass_count = 0;
+        if (pass_count > 0xFFFF) pass_count = 0xFFFF;
+        if (done < 0) done = 0;
+        if (done > 0xFFFF) done = 0xFFFF;
+        if (total < 0) total = 0;
+        if (total > 0xFFFF) total = 0xFFFF;
+        ESP_LOGI(TAG, "作答 i=%u q=%u fam=%d pass=%d passed=%d repeat=%d done=%d/%d", item,
+                 (unsigned)q, familiar, pass_count, passed, need_repeat, done, total);
+        post_graded(item, ok, (uint16_t)pass_count, passed, need_repeat, (uint16_t)done,
+                    (uint16_t)total);
         return;
     }
     if (status >= 400 && status < 500) {
-        ESP_LOGW(TAG, "评分被拒绝 i=%u g=%u HTTP %d", item, grade, status);
+        ESP_LOGW(TAG, "作答被拒绝 i=%u q=%u fam=%d HTTP %d", item, (unsigned)q, familiar, status);
+        post_graded(item, false, 0, false, false, 0, 0);
         return;
     }
-    // The word was already shown as learned locally; the server will offer it
-    // again on a later session. Nothing on the page depends on this POST.
-    ESP_LOGW(TAG, "评分提交失败 i=%u g=%u", item, grade);
+    // The word will be offered again on a later session; the page advances and
+    // must not wait for this POST.
+    ESP_LOGW(TAG, "作答提交失败 i=%u q=%u fam=%d", item, (unsigned)q, familiar);
+    post_graded(item, false, 0, false, false, 0, 0);
 }
 
 // ---- worker ---------------------------------------------------------------
@@ -729,7 +780,7 @@ static void vocab_task(void *arg) {
         }
         if (xQueueReceive(s_grades, &grade, pdMS_TO_TICKS(50)) == pdTRUE) {
             atomic_store(&s_busy, true);
-            submit_grade(grade.item, grade.grade);
+            submit_grade(grade.item, grade.q, grade.familiar);
             atomic_store(&s_busy, false);
             if (atomic_load(&s_cancelled)) atomic_store(&s_retire, true);
             continue;
@@ -784,9 +835,9 @@ bool xz_vocab_next_page(void) {
 
 bool xz_vocab_retry(void) { return vocab_send_command(CMD_RETRY); }
 
-bool xz_vocab_grade(uint16_t item, uint8_t grade) {
+bool xz_vocab_grade(uint16_t item, uint8_t q, bool familiar) {
     if (!s_task || !s_grades) return false;
-    vocab_grade_cmd_t command = {.item = item, .grade = grade};
+    vocab_grade_cmd_t command = {.item = item, .q = q, .familiar = familiar};
     return xQueueSend(s_grades, &command, 0) == pdTRUE;
 }
 

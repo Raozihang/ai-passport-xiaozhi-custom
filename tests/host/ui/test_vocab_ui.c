@@ -2,14 +2,20 @@
 //
 // Covers what the on-device build cannot: the exact object budget, the
 // nine-label layout, updates by text-only rewrites (same object pointers across
-// words), the three-button rating mapping, pairing/error/done transitions, the
-// width of the Chinese hint line in the real font, and leak-free open/close.
+// words), the two-phase key map (blind 认识/不认识, reveal 下一个/太熟悉了, no
+// three-way rating keys, long-OK always exits without answering), the
+// server-driven progress, need_repeat random re-insertion into the remaining
+// queue (never immediately adjacent, capped per word), the settle/page-end rule
+// that a page with pending repeats is not paged past, skipping already-passed
+// items, the width of the Chinese hint lines in the real font, and leak-free
+// open/close/pixel restore.
 #include "overlay_test_display.h"
 #include "presentation/ui_theme.h"
 #include "presentation/ui_vocab.h"
 #include <stdlib.h>
 
-static const char *const HINT = "上键熟知 · 下键认识 · 确定忘记";
+static const char *const HINT_BLIND = "上键 认识 · 下键 不认识";
+static const char *const HINT_REVEAL = "上键 太熟悉了 · 下键 下一个";
 
 static unsigned object_count(lv_obj_t *object) {
     unsigned count = 1;
@@ -35,6 +41,15 @@ static lv_obj_t *find_label(lv_obj_t *object, const char *text) {
     return NULL;
 }
 
+static lv_obj_t *find_label_at(lv_obj_t *object, int y) {
+    if (lv_obj_check_type(object, &lv_label_class) && lv_obj_get_y(object) == y) return object;
+    for (unsigned i = 0; i < lv_obj_get_child_count(object); ++i) {
+        lv_obj_t *found = find_label_at(lv_obj_get_child(object, i), y);
+        if (found) return found;
+    }
+    return NULL;
+}
+
 static void check_inside(lv_obj_t *object) {
     lv_obj_update_layout(object);
     lv_area_t area;
@@ -42,16 +57,62 @@ static void check_inside(lv_obj_t *object) {
     assert(area.x1 >= 0 && area.y1 >= 0 && area.x2 < 240 && area.y2 < 320);
 }
 
+// Distinct one-line words; ids 100.. so the fake server ids stay stable.
 static vocab_item_t *make_items(unsigned count) {
-    vocab_item_t *items = calloc(count, sizeof *items);
+    vocab_item_t *items = calloc(count ? count : 1, sizeof *items);
     assert(items);
+    static const char *const first[] = {"system", "communication", "get"};
     for (unsigned i = 0; i < count; ++i) {
         items[i].i = (uint16_t)(100 + i);
-        snprintf(items[i].w, sizeof items[i].w, i == 0 ? "system" : i == 1 ? "communication" : "get");
+        if (i < 3) snprintf(items[i].w, sizeof items[i].w, "%s", first[i]);
+        else snprintf(items[i].w, sizeof items[i].w, "word%u", i);
         snprintf(items[i].p, sizeof items[i].p, "/'sistem/");
         snprintf(items[i].t, sizeof items[i].t, "系统；制度；体系");
     }
     return items;
+}
+
+// Compact queue pages: w0..wN with ASCII glosses.
+static vocab_item_t *make_words(unsigned count, uint16_t first_id) {
+    vocab_item_t *items = calloc(count ? count : 1, sizeof *items);
+    assert(items);
+    for (unsigned i = 0; i < count; ++i) {
+        items[i].i = (uint16_t)(first_id + i);
+        snprintf(items[i].w, sizeof items[i].w, "w%u", i);
+        snprintf(items[i].p, sizeof items[i].p, "/p%u/", i);
+        snprintf(items[i].t, sizeof items[i].t, "gloss%u", i);
+    }
+    return items;
+}
+
+static ui_vocab_grade_t grade(bool ok, uint16_t item, uint16_t pass_count, bool passed,
+                              bool need_repeat, uint16_t done, uint16_t total, uint32_t random) {
+    ui_vocab_grade_t value = {.ok = ok,
+                              .item = item,
+                              .pass_count = pass_count,
+                              .done = done,
+                              .total = total,
+                              .passed = passed,
+                              .need_repeat = need_repeat,
+                              .random = random};
+    return value;
+}
+
+// Answer the current word through both phases: blind key then reveal key.
+static ui_vocab_result_t answer(ui_play_key_t blind, ui_play_key_t reveal) {
+    ui_vocab_result_t result = ui_vocab_key(blind);
+    assert(result.action == UI_VOCAB_NONE);
+    return ui_vocab_key(reveal);
+}
+
+static void apply_value(ui_vocab_grade_t value) {
+    ui_vocab_result_t result = ui_vocab_grade_result(&value);
+    assert(result.action == UI_VOCAB_NONE && !result.next_page);
+}
+
+static void apply_next(ui_vocab_grade_t value, bool next_page) {
+    ui_vocab_result_t result = ui_vocab_grade_result(&value);
+    assert(result.action == UI_VOCAB_NONE && result.next_page == next_page);
 }
 
 static void check_layout(lv_obj_t *screen) {
@@ -66,29 +127,26 @@ static void check_layout(lv_obj_t *screen) {
     check_inside(title);
 }
 
-static void check_word_page(lv_obj_t *screen) {
+// Blind phase of a word page: word/phonetic/progress/hint visible, the meaning
+// is not rendered at all.
+static void check_blind_page(lv_obj_t *screen, const char *word) {
     lv_obj_update_layout(screen);
-    lv_obj_t *word = find_label(screen, "system");
-    assert(word);
-    assert(lv_obj_get_style_text_font(word, 0) == &ui_font_answer);
-    assert(lv_obj_get_y(word) == 56);
-    check_inside(word);
+    lv_obj_t *label = find_label(screen, word);
+    assert(label);
+    assert(lv_obj_get_y(label) == 56);
+    check_inside(label);
     lv_obj_t *phonetic = find_label(screen, "/'sistem/");
     assert(phonetic && lv_obj_get_y(phonetic) == 98);
     assert(lv_obj_get_style_text_font(phonetic, 0) == &ui_font_body);
     check_inside(phonetic);
-    lv_obj_t *gloss = find_label(screen, "系统；制度；体系");
-    assert(gloss && lv_obj_get_y(gloss) == 136);
-    check_inside(gloss);
-    lv_obj_t *progress = find_label(screen, "1/3");
-    assert(progress && lv_obj_get_y(progress) == 15);
-    lv_obj_t *status = find_label(screen, "已学 0");
-    assert(status);
-    lv_obj_t *hint = find_label(screen, HINT);
+    lv_obj_t *gloss = find_label_at(screen, 136);
+    assert(gloss && lv_obj_has_flag(gloss, LV_OBJ_FLAG_HIDDEN));
+    assert(!find_label(screen, "系统；制度；体系"));
+    lv_obj_t *hint = find_label(screen, HINT_BLIND);
     assert(hint);
     assert(lv_obj_get_style_text_font(hint, 0) == &ui_font_caption);
     lv_point_t hint_size;
-    lv_text_get_size(&hint_size, HINT, &ui_font_caption, 0, 3, 400, LV_TEXT_FLAG_NONE);
+    lv_text_get_size(&hint_size, HINT_BLIND, &ui_font_caption, 0, 3, 400, LV_TEXT_FLAG_NONE);
     assert(hint_size.x <= 224);         // one line inside the 224 px hint band
     assert(hint_size.y <= 16);
     check_inside(hint);
@@ -133,45 +191,92 @@ int main(void) {
     check_pairing(screen);
     assert(find_label(screen, "ABC123"));
     assert(find_label(screen, "手机配对码"));
-    assert(find_label(screen, "绑定后按确定继续"));
     assert(ui_vocab_key(UI_PLAY_UP).action == UI_VOCAB_NONE);
     assert(ui_vocab_key(UI_PLAY_OK).action == UI_VOCAB_CONTINUE);
     assert(ui_vocab_state() == UI_VOCAB_LOADING);
     ui_vocab_show_pairing("ABC123");
     assert(ui_vocab_key(UI_PLAY_BACK).action == UI_VOCAB_EXIT);
 
+    // ---------------------------------------------------------------- page 3/3
     // Word page: text-only updates, one object pointer per label.
-    lv_obj_t *word = find_label(screen, "加载中…");
-    (void)word;
     ui_vocab_show_items(make_items(3), 3, 3, 0, "2026-12-06", 0, 3);
     assert(ui_vocab_state() == UI_VOCAB_WORD);
-    check_word_page(screen);
+    check_blind_page(screen, "system");
     lv_obj_t *word_ptr = find_label(screen, "system");
     lv_obj_t *progress_ptr = find_label(screen, "1/3");
     lv_obj_t *status_ptr = find_label(screen, "已学 0");
     assert(word_ptr && progress_ptr && status_ptr);
 
-    // Long-OK exits the word page and never rates (app maps it to BACK).
+    // Short OK does nothing (no three-way rating keys) and the blind phase never
+    // shows the meaning.
+    assert(ui_vocab_key(UI_PLAY_OK).action == UI_VOCAB_NONE);
+    assert(ui_vocab_state() == UI_VOCAB_WORD);
+    assert(!find_label(screen, "系统；制度；体系"));
+
+    // Long-OK exits the word page and never answers (app maps it to BACK).
     ui_vocab_result_t result = ui_vocab_key(UI_PLAY_BACK);
     assert(result.action == UI_VOCAB_EXIT);
     assert(find_label(screen, "1/3") == progress_ptr);   // word not advanced
-    // UP = Easy(4). The page advances immediately; the item id is the server id.
+
+    // UP in the blind phase records q=1 and reveals the gloss; no request yet.
     result = ui_vocab_key(UI_PLAY_UP);
-    assert(result.action == UI_VOCAB_GRADE && result.grade == 4 && result.item == 100);
+    assert(result.action == UI_VOCAB_NONE);
+    assert(find_label(screen, HINT_REVEAL));
+    assert(find_label(screen, "系统；制度；体系"));
+    // Long-OK still exits after the reveal, without answering.
+    assert(ui_vocab_key(UI_PLAY_BACK).action == UI_VOCAB_EXIT);
+    assert(find_label(screen, "1/3") == progress_ptr);
+    // UP after reveal = 太熟悉了: sends q=1 + familiar and advances.
+    result = ui_vocab_key(UI_PLAY_UP);
+    assert(result.action == UI_VOCAB_GRADE && result.q == 1 && result.familiar);
+    assert(result.item == 100 && !result.next_page);
     assert(ui_vocab_state() == UI_VOCAB_WORD);
     assert(lv_obj_get_style_text_font(word_ptr, 0) == &ui_font_body);   // long word
     assert(find_label(screen, "communication") == word_ptr);
     assert(find_label(screen, "2/3") == progress_ptr);
-    assert(find_label(screen, "已学 1") == status_ptr);
+    // Progress is server-authoritative: it does not move on the local advance.
+    assert(find_label(screen, "已学 0") == status_ptr);
     check_inside(word_ptr);
-    // DOWN = Good(3).
+    // The answer result carries the day's passed count; passed=true just
+    // advances (no repeat).
+    apply_value(grade(true, 100, 1, true, false, 1, 3, 0));
+    assert(find_label(screen, "已学 1") == status_ptr);
+    assert(find_label(screen, "communication") == word_ptr);
+
+    // DOWN in the blind phase = q=0, then DOWN after reveal = 下一个.
     result = ui_vocab_key(UI_PLAY_DOWN);
-    assert(result.action == UI_VOCAB_GRADE && result.grade == 3 && result.item == 101);
+    assert(result.action == UI_VOCAB_NONE);
+    assert(find_label(screen, HINT_REVEAL));
+    result = ui_vocab_key(UI_PLAY_DOWN);
+    assert(result.action == UI_VOCAB_GRADE && result.q == 0 && !result.familiar);
+    assert(result.item == 101);
     assert(find_label(screen, "get") == word_ptr);
     assert(find_label(screen, "3/3") == progress_ptr);
-    // Short OK = Again(1) on the last word finishes the queue.
-    result = ui_vocab_key(UI_PLAY_OK);
-    assert(result.action == UI_VOCAB_GRADE && result.grade == 1 && result.item == 102);
+    // need_repeat=true re-inserts the word into the remaining queue. The page
+    // itself is not repeated immediately: the next word stays the third one.
+    apply_value(grade(true, 101, 0, false, true, 1, 3, 0));
+    assert(find_label(screen, "get") == word_ptr);
+    assert(find_label(screen, "3/3") == progress_ptr);
+
+    // The last word: blind answer then reveal answer.
+    assert(ui_vocab_key(UI_PLAY_UP).action == UI_VOCAB_NONE);
+    result = ui_vocab_key(UI_PLAY_UP);
+    assert(result.action == UI_VOCAB_GRADE && result.q == 1 && result.familiar);
+    assert(result.item == 102 && !result.next_page);
+    // The queue now replays the need_repeat word after the last one.
+    assert(find_label(screen, "communication") == word_ptr);
+    assert(find_label(screen, "2/3") == progress_ptr);   // repeat keeps the slot
+    apply_value(grade(true, 102, 1, true, false, 2, 3, 0));
+    assert(find_label(screen, "已学 2") == status_ptr);
+    // Answering the repeat completes the page; the answer is in flight, so the
+    // page settles (loading) instead of paging on immediately.
+    assert(ui_vocab_key(UI_PLAY_UP).action == UI_VOCAB_NONE);
+    result = ui_vocab_key(UI_PLAY_UP);
+    assert(result.action == UI_VOCAB_GRADE && result.q == 1 && result.familiar);
+    assert(!result.next_page);
+    assert(ui_vocab_state() == UI_VOCAB_LOADING);
+    assert(find_label(screen, "加载中…"));
+    apply_next(grade(true, 101, 2, true, false, 3, 3, 0), false);
     assert(ui_vocab_state() == UI_VOCAB_DONE);
     assert(find_label(screen, "今日完成"));
     assert(find_label(screen, "已学 3 / 共 3"));
@@ -181,11 +286,118 @@ int main(void) {
     assert(ui_vocab_key(UI_PLAY_UP).action == UI_VOCAB_EXIT);
     assert(ui_vocab_key(UI_PLAY_BACK).action == UI_VOCAB_EXIT);
 
-    // Server counts arrive after the optimistic local advance.
-    ui_vocab_show_items(make_items(2), 2, 2, 5, "2026-12-06", 0, 2);
-    assert(find_label(screen, "已学 5"));
-    ui_vocab_grade_result(6, 2);
-    assert(find_label(screen, "已学 6"));
+    // ------------------------------------------------- random repeat slots
+    // A 100-word day arrives 25 words at a time. random=0 picks the earliest
+    // allowed slot, which is two positions after the answered word.
+    ui_vocab_show_items(make_words(4, 100), 4, 100, 0, "2026-12-06", 0, 4);
+    assert(find_label(screen, "w0") == word_ptr);
+    assert(find_label(screen, "1/100") == progress_ptr);
+    result = answer(UI_PLAY_UP, UI_PLAY_UP);
+    assert(result.action == UI_VOCAB_GRADE && result.item == 100);
+    apply_value(grade(true, 100, 1, false, true, 0, 100, 0));
+    assert(find_label(screen, "w1") == word_ptr);        // never immediate
+    result = answer(UI_PLAY_DOWN, UI_PLAY_DOWN);
+    assert(result.action == UI_VOCAB_GRADE && result.q == 0 && !result.familiar);
+    // w0 was inserted between w1 and w2, and the pass_count hint is visible.
+    assert(find_label(screen, "w0") == word_ptr);
+    assert(find_label(screen, "1/100") == progress_ptr);
+    assert(find_label(screen, "上键 认识 · 下键 不认识\n已认对 1/3"));
+    lv_obj_t *hint = find_label(screen, "上键 认识 · 下键 不认识\n已认对 1/3");
+    check_inside(hint);
+
+    // random=2 appends the repeat after the whole page instead.
+    ui_vocab_show_items(make_words(4, 100), 4, 100, 0, "2026-12-06", 0, 4);
+    assert(find_label(screen, "w0") == word_ptr);
+    result = answer(UI_PLAY_UP, UI_PLAY_UP);
+    assert(result.action == UI_VOCAB_GRADE && result.item == 100);
+    apply_value(grade(true, 100, 0, false, true, 0, 100, 2));
+    assert(find_label(screen, "w1") == word_ptr);
+    assert(answer(UI_PLAY_UP, UI_PLAY_UP).action == UI_VOCAB_GRADE);
+    assert(find_label(screen, "w2") == word_ptr);
+    assert(answer(UI_PLAY_UP, UI_PLAY_UP).action == UI_VOCAB_GRADE);
+    assert(find_label(screen, "w3") == word_ptr);
+    assert(answer(UI_PLAY_UP, UI_PLAY_UP).action == UI_VOCAB_GRADE);
+    assert(find_label(screen, "w0") == word_ptr);        // appended at the tail
+
+    // random=1 picks the middle slot between w2 and w3.
+    ui_vocab_show_items(make_words(4, 100), 4, 100, 0, "2026-12-06", 0, 4);
+    result = answer(UI_PLAY_UP, UI_PLAY_UP);
+    assert(result.action == UI_VOCAB_GRADE && result.item == 100);
+    apply_value(grade(true, 100, 0, false, true, 0, 100, 1));
+    assert(answer(UI_PLAY_UP, UI_PLAY_UP).action == UI_VOCAB_GRADE);
+    assert(find_label(screen, "w2") == word_ptr);
+    assert(answer(UI_PLAY_UP, UI_PLAY_UP).action == UI_VOCAB_GRADE);
+    assert(find_label(screen, "w0") == word_ptr);        // between w2 and w3
+    assert(answer(UI_PLAY_DOWN, UI_PLAY_DOWN).action == UI_VOCAB_GRADE);
+    assert(find_label(screen, "w3") == word_ptr);
+
+    // ------------------------------------------------ page end waits for answers
+    // Last word of a page with a larger daily queue: the page must not ask for
+    // the next page while its answers are still in flight; a need_repeat reply
+    // arriving then is shown in this page first.
+    ui_vocab_show_items(make_words(2, 300), 2, 100, 0, "2026-12-06", 0, 2);
+    result = answer(UI_PLAY_UP, UI_PLAY_UP);
+    assert(result.action == UI_VOCAB_GRADE);
+    apply_value(grade(true, 300, 1, true, false, 1, 100, 0));
+    result = answer(UI_PLAY_UP, UI_PLAY_UP);          // last word of the page
+    assert(result.action == UI_VOCAB_GRADE && !result.next_page);
+    assert(ui_vocab_state() == UI_VOCAB_LOADING);     // settling, not paging yet
+    apply_next(grade(true, 301, 0, false, true, 1, 100, 0), false);
+    assert(ui_vocab_state() == UI_VOCAB_WORD);
+    assert(find_label(screen, "w1") == word_ptr);     // repeat shown in this page
+    assert(find_label(screen, "2/100") == progress_ptr);
+    // Answering the repeat now finishes the page, and only then is the next
+    // /session page requested.
+    result = answer(UI_PLAY_UP, UI_PLAY_UP);
+    assert(result.action == UI_VOCAB_GRADE && !result.next_page);
+    assert(ui_vocab_state() == UI_VOCAB_LOADING);
+    apply_next(grade(true, 301, 1, true, false, 2, 100, 0), true);
+    assert(ui_vocab_state() == UI_VOCAB_LOADING);
+    assert(find_label(screen, "加载中…"));
+    // The next page continues inside the same daily queue.
+    ui_vocab_show_items(make_words(2, 400), 2, 100, 2, "2026-12-06", 2, 4);
+    assert(ui_vocab_state() == UI_VOCAB_WORD);
+    assert(find_label(screen, "w0") == word_ptr);
+    assert(find_label(screen, "3/100") == progress_ptr);
+    assert(find_label(screen, "已学 2") == status_ptr);
+
+    // ------------------------------------------- repeated answers are capped
+    // One word, three need_repeat replies: it is re-shown twice and then the
+    // page moves on instead of looping on the same word forever.
+    ui_vocab_show_items(make_words(1, 500), 1, 100, 0, "2026-12-06", 0, 1);
+    assert(find_label(screen, "1/100") == progress_ptr);
+    assert(answer(UI_PLAY_UP, UI_PLAY_UP).action == UI_VOCAB_GRADE);
+    assert(ui_vocab_state() == UI_VOCAB_LOADING);
+    apply_next(grade(true, 500, 0, false, true, 0, 100, 0), false);
+    assert(find_label(screen, "w0") == word_ptr);            // first repeat
+    assert(answer(UI_PLAY_UP, UI_PLAY_UP).action == UI_VOCAB_GRADE);
+    apply_next(grade(true, 500, 0, false, true, 0, 100, 0), false);
+    assert(find_label(screen, "w0") == word_ptr);            // second repeat
+    assert(answer(UI_PLAY_UP, UI_PLAY_UP).action == UI_VOCAB_GRADE);
+    // Third need_repeat exceeds the per-word cap: no re-insert, page moves on.
+    apply_next(grade(true, 500, 0, false, true, 0, 100, 0), true);
+
+    // ------------------------------------------- already-passed items are skipped
+    // A page mixing one already-passed word keeps the other words in order and
+    // keeps the exact queue position (slot 2 shows 3/100).
+    vocab_item_t *mixed = make_words(3, 600);
+    mixed[1].passed = true;
+    ui_vocab_show_items(mixed, 3, 100, 5, "2026-12-06", 0, 3);
+    assert(find_label(screen, "已学 5") == status_ptr);
+    assert(find_label(screen, "w0") == word_ptr);
+    assert(find_label(screen, "1/100") == progress_ptr);
+    assert(answer(UI_PLAY_DOWN, UI_PLAY_DOWN).action == UI_VOCAB_GRADE);
+    apply_value(grade(true, 600, 0, false, false, 6, 100, 0));
+    assert(find_label(screen, "w2") == word_ptr);        // w1 was already done
+    assert(find_label(screen, "3/100") == progress_ptr);
+    assert(find_label(screen, "已学 6") == status_ptr);
+    // A whole page of passed words is replaced by the next page from the READY
+    // handler (the result asks for it).
+    vocab_item_t *passed = make_words(2, 700);
+    passed[0].passed = passed[1].passed = true;
+    ui_vocab_result_t page = ui_vocab_show_items(passed, 2, 100, 8, "2026-12-06", 4, 6);
+    assert(page.action == UI_VOCAB_NONE && page.next_page);
+    assert(ui_vocab_state() == UI_VOCAB_LOADING);
 
     // Empty queue is a completed day, not an error.
     ui_vocab_show_items(NULL, 0, 0, 7, "2026-12-06", 0, 0);
@@ -193,31 +405,15 @@ int main(void) {
     assert(find_label(screen, "今日完成"));
     assert(find_label(screen, "已学 7 / 共 7"));
 
-    // Pagination: a 100-word day arrives 25 words at a time. The page end asks
-    // for the next page (loading + next_page flag) and progress counts against
-    // the full total, not the current page.
-    ui_vocab_show_items(make_items(2), 2, 100, 0, "2026-12-06", 0, 2);
-    assert(ui_vocab_state() == UI_VOCAB_WORD);
-    assert(find_label(screen, "1/100"));
-    ui_vocab_result_t page = ui_vocab_key(UI_PLAY_UP);
-    assert(page.action == UI_VOCAB_GRADE && !page.next_page);
-    page = ui_vocab_key(UI_PLAY_UP);
-    assert(page.action == UI_VOCAB_GRADE && page.next_page);
-    assert(ui_vocab_state() == UI_VOCAB_LOADING);
-    assert(find_label(screen, "加载中…"));
-    ui_vocab_show_items(make_items(2), 2, 100, 2, "2026-12-06", 2, 4);
-    assert(ui_vocab_state() == UI_VOCAB_WORD);
-    assert(find_label(screen, "3/100"));
-    ui_vocab_show_items(make_items(2), 2, 100, 98, "2026-12-06", 98, 100);
-    assert(find_label(screen, "99/100"));
-    page = ui_vocab_key(UI_PLAY_UP);
-    assert(!page.next_page);
-    page = ui_vocab_key(UI_PLAY_UP);
-    assert(page.action == UI_VOCAB_GRADE && !page.next_page);
-    assert(ui_vocab_state() == UI_VOCAB_DONE);
-    assert(find_label(screen, "今日完成"));
-    assert(find_label(screen, "100/100"));
-    assert(find_label(screen, "已学 100 / 共 100"));
+    // Pagination: progress counts against the full total, not the current page,
+    // and a repeat inside the page does not consume position.
+    ui_vocab_show_items(make_words(2, 800), 2, 100, 98, "2026-12-06", 98, 100);
+    assert(find_label(screen, "99/100") == progress_ptr);
+    result = answer(UI_PLAY_UP, UI_PLAY_UP);
+    assert(result.action == UI_VOCAB_GRADE && !result.next_page);
+    assert(find_label(screen, "w1") == word_ptr);
+    assert(find_label(screen, "100/100") == progress_ptr);
+    apply_next(grade(true, 800, 1, true, false, 99, 100, 0), false);
 
     // Network, service and memory errors share the retry/exit key map.
     ui_vocab_show_error(VOCAB_ERROR_NETWORK);
@@ -279,7 +475,10 @@ int main(void) {
         }
     }
     printf("vocab UI PASS: 9 objects (screen + 8 labels), layout/fonts/colours/bounds, "
-           "UP=Easy/DOWN=Good/OK=Again + long-OK=exit key map, pairing/error/done/loading "
+           "two-phase UP/DOWN key map (blind + reveal, no three-grade keys), long-OK=exit "
+           "never answers, server-driven done progress and pass_count hint, need_repeat "
+           "random re-insertion (earliest/middle/tail), per-word repeat cap, page-end "
+           "settle before next page, passed-item skip, pairing/error/done/loading "
            "states, text-only word updates, pixel-exact restore, 30 open/close cycles, "
            "pool peak=%lu free=%lu\n", (unsigned long)peak, (unsigned long)warm.free_size);
     return 0;

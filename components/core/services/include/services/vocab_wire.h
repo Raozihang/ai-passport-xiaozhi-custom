@@ -12,6 +12,10 @@
 // before parsing (see vocab_json_filter_*); on a C3 without PSRAM the transient
 // JSON working set is the largest allocation of the page, so the compact body is
 // parsed envelope-first and then item-by-item (vocab_json_items_*).
+//
+// pass_count/passed are the two-stage learning state the page needs: a word the
+// server already considers done for today (passed) is skipped, and pass_count
+// feeds the "已认对 N/3" hint when the word comes back for another showing.
 #define VOCAB_WORD_BYTES    24
 #define VOCAB_PHONETIC_BYTES 40
 #define VOCAB_GLOSS_BYTES   96
@@ -20,6 +24,8 @@ typedef struct {
     char w[VOCAB_WORD_BYTES];            // word, printable ASCII
     char p[VOCAB_PHONETIC_BYTES];        // phonetic transliterated to ASCII
     char t[VOCAB_GLOSS_BYTES];           // Chinese gloss, valid UTF-8
+    uint8_t pass_count;                  // today's recognitions of this word (0..3)
+    bool passed;                         // this word is done for today
 } vocab_item_t;
 
 typedef enum {
