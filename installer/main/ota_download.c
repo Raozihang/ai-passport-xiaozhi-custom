@@ -6,13 +6,28 @@
 #include "esp_timer.h"
 #include "mbedtls/sha256.h"
 #include "ui_min.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-bool ota_read_offer(ota_offer_t *offer) {
+// The request stores the owner token so the installer can query the same
+// service that armed the update. A malformed or absent token (for example a
+// journal written by an older firmware) falls back to the official interface.
+static bool request_token(const ota_request_t *request, char token[OTA_TOKEN_BYTES]) {
+    return ota_request_token(request, token) && token[0];
+}
+
+bool ota_read_offer(const ota_request_t *request, ota_offer_t *offer) {
     enum { LIMIT = 96 * 1024 };
+    char token[OTA_TOKEN_BYTES], url[256];
+    bool owner = request && request_token(request, token);
+    if (owner)
+        snprintf(url, sizeof url, "%s%s?token=%s&v=%s", OTA_API_BASE, OTA_API_UPDATE_PATH,
+                 token, request->current);
+    else
+        snprintf(url, sizeof url, "%s%s", OTA_SITE, OTA_PROJECT_PATH);
     int64_t length;
-    esp_http_client_handle_t c = ota_http_open(OTA_SITE OTA_PROJECT_PATH, &length);
+    esp_http_client_handle_t c = ota_http_open(url, &length);
     if (!c) return false;
     size_t used = 0, cap = length > 0 && length <= LIMIT ? (size_t)length : 2048;
     char *body = length <= LIMIT ? malloc(cap + 1) : NULL;
@@ -183,7 +198,8 @@ static bool apply_block(flash_plan_t *p, uint32_t at, uint32_t len) {
 
 static bool transfer(flash_plan_t *p, const ota_request_t *r, const ota_offer_t *offer) {
     int64_t length;
-    esp_http_client_handle_t c = ota_http_open_sized(OTA_SITE OTA_DOWNLOAD_PATH, &length, 16384);
+    if (!offer->url[0]) return false;
+    esp_http_client_handle_t c = ota_http_open_sized(offer->url, &length, 16384);
     if (!c) return false;
     mbedtls_sha256_context sha;
     mbedtls_sha256_init(&sha);
@@ -206,8 +222,16 @@ static bool transfer(flash_plan_t *p, const ota_request_t *r, const ota_offer_t 
         if (ok && at == OTA_APP_OFFSET) {
             char version[OTA_VERSION_BYTES];
             int order;
-            ok = ota_header_version(p->block, version) && ota_version_compare(version, r->target, &order) &&
-                 order >= 0 && ota_version_compare(version, r->current, &order) && order > 0;
+            ok = ota_header_version(p->block, version);
+            if (ok && offer->version[0]) {
+                // The service owns ordering; install exactly the published version.
+                ok = !strcmp(version, offer->version);
+            } else if (ok) {
+                // Legacy official envelope: the journal versions are the old
+                // three-part format, so keep the former comparison.
+                ok = ota_version_compare(version, r->target, &order) && order >= 0 &&
+                     ota_version_compare(version, r->current, &order) && order > 0;
+            }
         }
         // Validate the ESP application structure before this block reaches flash.
         uint32_t rel = at - OTA_APP_OFFSET;

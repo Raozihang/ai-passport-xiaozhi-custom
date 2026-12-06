@@ -1,6 +1,28 @@
 #include "ota_format.h"
 #include <string.h>
 
+bool ota_version_text_valid(const char *version) {
+    if (!version || !*version) return false;
+    for (unsigned i = 0; i < OTA_VERSION_BYTES; ++i) {
+        unsigned char c = (unsigned char)version[i];
+        if (!c) return i > 0;
+        if (c < 0x20 || c > 0x7e) return false;
+    }
+    return false;
+}
+
+bool ota_token_text_valid(const char *token) {
+    if (!token) return false;
+    size_t length = 0;
+    for (; token[length]; ++length) {
+        char c = token[length];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+              (c >= 'A' && c <= 'Z') || c == '_' || c == '-')) return false;
+        if (length >= OTA_TOKEN_BYTES - 1) return false;
+    }
+    return length == 0 || length >= 8;
+}
+
 static bool components(const char *text, uint32_t numbers[4]) {
     static const char *const separators[] = {".", ".", "-xiaozhi.", ""};
     if (!text || strnlen(text, OTA_VERSION_BYTES) >= OTA_VERSION_BYTES) return false;
@@ -33,11 +55,11 @@ bool ota_version_compare(const char *left, const char *right, int *order) {
 }
 
 bool ota_header_version(const uint8_t h[OTA_HEADER_BYTES], char version[OTA_VERSION_BYTES]) {
-    int order;
     const char *v = (const char *)h + 48;
     if (h[0] != 0xe9 || h[1] == 0 || h[1] > 16 || h[12] != 5 || h[13] != 0 ||
         h[23] != 1 || memcmp(h + 32, "\x32\x54\xcd\xab", 4) ||
-        memcmp(h + 80, "trae_card", sizeof "trae_card") || !ota_version_compare(v, v, &order)) return false;
+        memcmp(h + 80, "trae_card", sizeof "trae_card") || !ota_version_text_valid(v)) return false;
     memcpy(version, v, OTA_VERSION_BYTES);
+    version[OTA_VERSION_BYTES - 1] = 0;
     return true;
 }

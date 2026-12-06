@@ -13,6 +13,15 @@
 // The token is the day-to-day identity of the card and is kept in the default
 // "nvs" partition. First use registers the device MAC and shows the returned
 // pairing code; the user confirms with OK before the first session is fetched.
+// The same token authorizes the owner firmware update service.
+
+// One NUL-terminated /device token, matching shared/update/ota_format.h.
+#define XZ_VOCAB_TOKEN_BYTES 65
+
+// Copy the stored token without touching the worker's in-memory identity, so
+// the XiaoZhi update worker can call this from a different task. False when the
+// card has not registered yet; `token` is then empty.
+bool xz_vocab_token(char token[XZ_VOCAB_TOKEN_BYTES]);
 
 // The daily queue can be up to 100+ words, so it is fetched 25 words per page
 // (?offset=N&limit=25). The item array is a transient page allocation (25 x

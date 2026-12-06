@@ -201,6 +201,23 @@ static void identity_load(void) {
     nvs_close(handle);
 }
 
+// Read-only NVS access is safe from the XiaoZhi worker while the vocabulary
+// worker owns registration; only the persisted token is needed here.
+bool xz_vocab_token(char token[XZ_VOCAB_TOKEN_BYTES]) {
+    if (!token) return false;
+    token[0] = '\0';
+    nvs_handle_t handle;
+    if (nvs_open(VOCAB_NS, NVS_READONLY, &handle) != ESP_OK) return false;
+    size_t length = XZ_VOCAB_TOKEN_BYTES;
+    esp_err_t err = nvs_get_str(handle, "token", token, &length);
+    nvs_close(handle);
+    if (err != ESP_OK || !vocab_token_valid(token)) {
+        token[0] = '\0';
+        return false;
+    }
+    return true;
+}
+
 static bool identity_save(void) {
     nvs_handle_t handle;
     if (nvs_open(VOCAB_NS, NVS_READWRITE, &handle) != ESP_OK) return false;

@@ -113,9 +113,28 @@ bool ota_journal_idle(void) {
     return esp_flash_read(NULL, &marker, OTA_JOURNAL, sizeof marker) == ESP_OK && marker == UINT32_MAX;
 }
 
-esp_err_t ota_arm(const char *current, const char *target, const atomic_bool *cancel) {
-    int order;
-    if (!ota_version_compare(target, current, &order) || order <= 0 || !ota_recovery_capable())
+bool ota_request_token(const ota_request_t *request, char token[OTA_TOKEN_BYTES]) {
+    if (!request || !token) return false;
+    token[0] = 0;
+    size_t length = strnlen(request->token, OTA_TOKEN_BYTES - 1);
+    // A shorter field without a NUL is an older journal, not a token.
+    if (length == OTA_TOKEN_BYTES - 1) return false;
+    memcpy(token, request->token, length);
+    token[length] = 0;
+    if (!ota_token_text_valid(token) || !token[0]) {
+        token[0] = 0;
+        return false;
+    }
+    return true;
+}
+
+esp_err_t ota_arm(const char *current, const char *target, const char *token,
+                  const atomic_bool *cancel) {
+    // The service owns version ordering. The device only rejects identical
+    // strings and malformed fields, then hands the exact target to the installer.
+    if (!ota_version_text_valid(current) || !ota_version_text_valid(target) ||
+        !strcmp(current, target) || (token && !ota_token_text_valid(token)) ||
+        !ota_recovery_capable())
         return ESP_ERR_NOT_SUPPORTED;
     uint32_t marker;
     if (!ota_boot_hook_present()) return ESP_ERR_NOT_SUPPORTED;
@@ -133,6 +152,7 @@ esp_err_t ota_arm(const char *current, const char *target, const atomic_bool *ca
     ota_request_t request = {.magic=REQUEST_MAGIC}, check;
     strcpy(request.current, current);
     strcpy(request.target, target);
+    if (token) strcpy(request.token, token);
     request.crc = checksum(&request);
     if (err == ESP_OK) err = esp_flash_erase_region(NULL, OTA_JOURNAL, SECTOR);
     if (err == ESP_OK) err = esp_flash_write(NULL, &request, REQUEST_AT, sizeof request);
@@ -146,11 +166,11 @@ esp_err_t ota_arm(const char *current, const char *target, const atomic_bool *ca
 
 bool ota_pending(ota_request_t *r) {
     uint32_t marker;
-    int order;
     return esp_flash_read(NULL, &marker, OTA_JOURNAL, sizeof marker) == ESP_OK &&
            marker != UINT32_MAX && (marker & OTA_INSTALL_MARKER) == OTA_INSTALL_MARKER &&
            esp_flash_read(NULL, r, REQUEST_AT, sizeof *r) == ESP_OK && r->magic == REQUEST_MAGIC &&
-           r->crc == checksum(r) && ota_version_compare(r->target, r->current, &order) && order > 0;
+           r->crc == checksum(r) && ota_version_text_valid(r->current) &&
+           ota_version_text_valid(r->target);
 }
 
 esp_err_t ota_dirty(bool *dirty) {

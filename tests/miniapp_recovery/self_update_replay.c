@@ -74,7 +74,7 @@ static void untouched(void){
     for(unsigned i=0;i<count;i++)if(!payload(parts[i].label))
         assert(!memcmp(flash+parts[i].address,base+parts[i].address,parts[i].size));
 }
-static ota_request_t arm(void){ota_request_t r;assert(ota_arm(local_version,next_version,NULL)==ESP_OK&&ota_pending(&r));return r;}
+static ota_request_t arm(void){ota_request_t r;assert(ota_arm(local_version,next_version,NULL,NULL)==ESP_OK&&ota_pending(&r));return r;}
 int main(int argc,char **argv){
     assert(argc==6);size_t n=0;base=slurp(argv[1],&n);assert(n==FLASH);image=slurp(argv[2],&bytes);
     manifest=slurp(argv[3],&json_size);local_version=argv[4];next_version=argv[5];flash=malloc(FLASH);assert(flash);
@@ -83,20 +83,22 @@ int main(int argc,char **argv){
         if(!payload(p->label)&&p->type==1)memset(base+p->address,0x61+count,p->size);}
     // Simulate an older installation with distinct payload, real resident and settings.
     for(unsigned i=0;i<count;i++)if(payload(parts[i].label)&&parts[i].type!=0)memset(base+parts[i].address,0xa7,parts[i].size);
-    ota_offer_t offer;reset();assert(ota_read_offer(&offer)&&offer.size==bytes);
-    header_cached_body=true;assert(ota_read_offer(&offer)&&offer.size==bytes);
-    chunked_manifest=true;assert(ota_read_offer(&offer)&&offer.size==bytes);
+    ota_request_t probe={0};strcpy(probe.current,local_version);
+    ota_offer_t offer;reset();assert(ota_read_offer(&probe,&offer)&&offer.size==bytes);
+    header_cached_body=true;assert(ota_read_offer(&probe,&offer)&&offer.size==bytes);
+    chunked_manifest=true;assert(ota_read_offer(&probe,&offer)&&offer.size==bytes);
     header_cached_body=chunked_manifest=false;
     assert(!ota_manifest("{\"ok\":true,\"play\":{\"projectId\":71}}",&offer));
-    assert(ota_arm(next_version,local_version,NULL)!=ESP_OK&&!writes);
-    atomic_bool cancel=true;ota_request_t orphan;assert(ota_arm(local_version,next_version,&cancel)!=ESP_OK&&!ota_pending(&orphan));
+    // The device only rejects the same version string; ordering belongs to the service.
+    assert(ota_arm(local_version,local_version,NULL,NULL)!=ESP_OK&&!writes);
+    atomic_bool cancel=true;ota_request_t orphan;assert(ota_arm(local_version,next_version,NULL,&cancel)!=ESP_OK&&!ota_pending(&orphan));
     // A website single-BIN install on a blank card creates the partition
     // entry, but there is no resident executable until USB writes the second segment.
     const esp_partition_t *resident=esp_partition_find_first(0,32,"recovery");
     assert(resident&&resident->address==0x6c0000&&resident->size==0x140000);
     memset(flash+resident->address,0xff,resident->size);
     assert(!ota_resident_present()&&!ota_recovery_capable());
-    assert(ota_arm(local_version,next_version,NULL)==ESP_ERR_NOT_SUPPORTED);
+    assert(ota_arm(local_version,next_version,NULL,NULL)==ESP_ERR_NOT_SUPPORTED);
     assert(u32(flash+OTA_JOURNAL)==UINT32_MAX);
     memcpy(flash+resident->address,base+resident->address,resident->size);
     assert(ota_resident_present()&&ota_recovery_capable());
@@ -108,7 +110,7 @@ int main(int argc,char **argv){
     assert(digest_at+32<bytes);
     for(unsigned scenario=0;scenario<13;scenario++){
         reset();ota_request_t r=arm(),pending;bool dirty=false;
-        assert(ota_arm(local_version,next_version,NULL)!=ESP_OK);
+        assert(ota_arm(local_version,next_version,NULL,NULL)!=ESP_OK);
         uint8_t original[32];memcpy(original,offer.sha256,32);
         if(scenario==0){fail_at_pass=1;cut=0x15000;}
         if(scenario==1)offer.sha256[1]^=1;

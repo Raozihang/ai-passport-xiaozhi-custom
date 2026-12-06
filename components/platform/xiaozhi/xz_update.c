@@ -2,16 +2,21 @@
 #include "xz_codec_memory.h"
 #include "xz_update_probe.h"
 #include "xz_recovery.h"
+#include "xz_vocab.h"
 #include "xiaozhi.h"
 #include "ota_request.h"
+#include "cJSON.h"
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
+#include "esp_http_client.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 // Only the Wi-Fi worker writes this state. The UI reads the bit, never a
 // borrowed string or a network handle. Both values reset on boot.
@@ -26,21 +31,95 @@ void xiaozhi_set_battery(int percent) {
     if (percent >= 0 && percent <= 100) atomic_store(&battery_percent, percent);
 }
 
-static bool record_version(const char *remote, const char *local, int *order) {
-    if (!ota_version_compare(remote, local, order)) return false;
-    atomic_store(&newer_available, *order > 0);
-    boot_check_done = true;
-    return true;
+// The server also returns the (up to 2000-character) release notes, so the
+// envelope can exceed a small control-response size.
+enum { UPDATE_BODY_CAP = 8192 };
+static int remaining_ms(int64_t deadline, int limit) {
+    int64_t ms = (deadline - esp_timer_get_time()) / 1000;
+    return ms <= 0 ? 0 : ms > limit ? limit : (int)ms;
 }
 
-// esp_http_client_cleanup has run before this point. Return the workspace on
-// success, error and cancellation before the same worker can open Opus again.
-static xz_check_result_t read_with_loan(char remote[OTA_VERSION_BYTES], atomic_bool *cancel,
-                                        bool background) {
-    xz_check_result_t result = xz_update_probe(remote, cancel, background);
-    if (xz_codec_memory_loan_end()) return result;
-    xz_codec_memory_end();
-    return XZ_CHECK_CONNECT;
+// Owner service query. The service already decided whether a new build exists,
+// so the device only reports the running version and reads the answer; it never
+// orders version strings itself. The body is small and plain HTTP needs no
+// certificate bundle or clock.
+static xz_check_result_t update_query(const char *token, bool *available,
+                                      char version[OTA_VERSION_BYTES],
+                                      const atomic_bool *cancel, bool background) {
+    *available = false;
+    version[0] = '\0';
+    char url[256];
+    char *body = NULL;
+    snprintf(url, sizeof url, "%s%s?token=%s&v=%s", OTA_API_BASE, OTA_API_UPDATE_PATH, token,
+             esp_app_get_description()->version);
+    int64_t deadline = esp_timer_get_time() + (background ? 8000000 : 20000000);
+    esp_http_client_config_t cfg = {.url=url, .disable_auto_redirect=true, .is_async=background,
+        .timeout_ms=background ? 150 : 8000, .buffer_size=2048};
+    esp_http_client_handle_t c = esp_http_client_init(&cfg);
+    if (!c) return XZ_CHECK_CONNECT;
+    xz_check_result_t result = XZ_CHECK_CONNECT;
+    esp_err_t opened;
+    do {
+        if (atomic_load(cancel) || !remaining_ms(deadline, 1)) goto done;
+        esp_http_client_set_timeout_ms(c, remaining_ms(deadline, background ? 150 : 8000));
+        opened = esp_http_client_open(c, 0);
+        if (background && opened == ESP_ERR_HTTP_EAGAIN) vTaskDelay(pdMS_TO_TICKS(20));
+    } while (background && opened == ESP_ERR_HTTP_EAGAIN);
+    if (opened != ESP_OK) goto done;
+    int64_t length;
+    do {
+        if (atomic_load(cancel) || !remaining_ms(deadline, 1)) goto done;
+        esp_http_client_set_timeout_ms(c, remaining_ms(deadline, background ? 150 : 8000));
+        length = esp_http_client_fetch_headers(c);
+    } while (background && length == -ESP_ERR_HTTP_EAGAIN);
+    if (length < 0 || esp_http_client_get_status_code(c) != 200 || length > UPDATE_BODY_CAP - 1) {
+        result = XZ_CHECK_HTTP;
+        goto done;
+    }
+    body = malloc(UPDATE_BODY_CAP);
+    if (!body) {
+        result = XZ_CHECK_CONNECT;
+        goto done;
+    }
+    unsigned used = 0;
+    int64_t stall = esp_timer_get_time() + (background ? 2000000 : 8000000);
+    while (used < UPDATE_BODY_CAP - 1) {
+        if (atomic_load(cancel)) { result = XZ_CHECK_CANCEL; goto done; }
+        if (esp_timer_get_time() > stall) goto done;
+        int n = esp_http_client_read(c, body + used, (int)(UPDATE_BODY_CAP - 1 - used));
+        if (n == -ESP_ERR_HTTP_EAGAIN) { vTaskDelay(pdMS_TO_TICKS(10)); continue; }
+        if (n < 0) goto done;
+        if (!n) break;
+        used += (unsigned)n;
+        stall = esp_timer_get_time() + (background ? 2000000 : 8000000);
+    }
+    body[used] = '\0';
+    if (length > 0 && used != (size_t)length) goto done;
+    cJSON *root = cJSON_ParseWithOpts(body, NULL, true);
+    if (!root) {
+        result = XZ_CHECK_HTTP;
+        goto done;
+    }
+    const cJSON *flag = cJSON_GetObjectItemCaseSensitive(root, "update_available");
+    if (!cJSON_IsBool(flag)) {
+        result = XZ_CHECK_HTTP;
+    } else if (!cJSON_IsTrue(flag)) {
+        result = XZ_CHECK_OK;
+    } else {
+        const char *text = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(root, "version"));
+        if (ota_version_text_valid(text)) {
+            strcpy(version, text);
+            *available = true;
+            result = XZ_CHECK_OK;
+        } else {
+            result = XZ_CHECK_HTTP;
+        }
+    }
+    cJSON_Delete(root);
+done:
+    free(body);
+    esp_http_client_cleanup(c);
+    return atomic_load(cancel) ? XZ_CHECK_CANCEL : result;
 }
 
 // Keep the installer that matches this build on the card, so the next update
@@ -68,30 +147,26 @@ static void refresh_recovery_idle(atomic_bool *cancel) {
 void xz_check_update_idle(atomic_bool *cancel) {
     if (atomic_load(cancel)) return;
     if (boot_check_done) { refresh_recovery_idle(cancel); return; }
+    char token[XZ_VOCAB_TOKEN_BYTES];
+    if (!xz_vocab_token(token)) { boot_check_done = true; return; }
     // The 24 KiB TLS/Opus arena is separate. Keep headroom for the HTTP
-    // client, small TLS allocations, display and Wi-Fi driver on this C3.
+    // client, small cJSON allocations, display and Wi-Fi driver on this C3.
     const unsigned caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
     if (heap_caps_get_free_size(caps) < 36 * 1024 ||
         heap_caps_get_largest_free_block(caps) < 12 * 1024 ||
-        !xz_update_time_ready(cancel) || !xz_codec_memory_idle_loan_begin()) return;
-    char remote[OTA_VERSION_BYTES];
-    xz_check_result_t result = read_with_loan(remote, cancel, true);
+        !xz_codec_memory_idle_loan_begin()) return;
+    bool available = false;
+    char version[OTA_VERSION_BYTES];
+    xz_check_result_t result = update_query(token, &available, version, cancel, true);
+    if (!xz_codec_memory_loan_end()) xz_codec_memory_end();
     if (result == XZ_CHECK_CANCEL || atomic_load(cancel)) return;
     boot_check_done = true;
-    int order;
-    if (result == XZ_CHECK_OK) record_version(remote, esp_app_get_description()->version, &order);
-}
-
-typedef struct { xz_status_fn show; } recovery_view_t;
-static void show_recovery_progress(unsigned percent, void *user) {
-    char text[64];
-    snprintf(text, sizeof text, "正在准备更新程序 %u%%", percent);
-    ((recovery_view_t *)user)->show(XZ_UPDATING, text);
+    if (result == XZ_CHECK_OK) atomic_store(&newer_available, available);
 }
 
 void xz_check_update(bool *wifi_up, atomic_bool *cancel, xz_status_fn show) {
     const char *local = esp_app_get_description()->version;
-    char remote[OTA_VERSION_BYTES], text[192];
+    char token[XZ_VOCAB_TOKEN_BYTES], version[OTA_VERSION_BYTES], text[192];
     if (atomic_load(cancel)) return;
     if (!*wifi_up || !xz_wifi_online()) {
         if (*wifi_up) xz_wifi_close();
@@ -105,30 +180,31 @@ void xz_check_update(bool *wifi_up, atomic_bool *cancel, xz_status_fn show) {
     }
     if (atomic_load(cancel)) return;
     xz_wifi_idle_power(false);
-    show(XZ_UPDATING, "正在检查官网小智版本");
-    int order;
-    if (!xz_update_time_ready(cancel)) {
-        if (!atomic_load(cancel)) show(XZ_UPDATE_RESULT,"时间未校准\n请稍后重试");
+    // The update service authenticates with the same token as the vocabulary
+    // page. Without one the card has no server identity, so do not arm.
+    if (!xz_vocab_token(token)) {
+        show(XZ_UPDATE_RESULT, "设备未注册\n请打开背单词页后重试");
         return;
     }
+    show(XZ_UPDATING, "正在检查新版本");
     if (!xz_codec_memory_loan_begin()) {
         if (!atomic_load(cancel)) show(XZ_UPDATE_RESULT, "设备正忙\n请稍后重试");
         return;
     }
-    xz_check_result_t check = read_with_loan(remote, cancel, false);
+    bool available = false;
+    xz_check_result_t check = update_query(token, &available, version, cancel, false);
+    if (!xz_codec_memory_loan_end()) xz_codec_memory_end();
     if (atomic_load(cancel)) return;
-    if (check != XZ_CHECK_OK || !record_version(remote, local, &order)) {
-        const char *msg = "官网版本信息无效";
+    if (check != XZ_CHECK_OK) {
+        const char *msg = "更新服务器返回无效数据";
         if (!xz_wifi_online()) msg = "Wi-Fi 已断开";
-        else if (check == XZ_CHECK_DNS) msg = "官网域名未能解析";
-        else if (check == XZ_CHECK_CONNECT) msg = "官网连接超时或中断";
-        else if (check == XZ_CHECK_CERT) msg = "官网证书验证失败";
-        else if (check == XZ_CHECK_HTTP) msg = "官网暂未提供固件";
-        show(XZ_UPDATE_RESULT,msg);
+        else if (check == XZ_CHECK_CONNECT) msg = "更新服务器连接超时或中断";
+        else if (check == XZ_CHECK_DNS) msg = "更新服务器域名未能解析";
+        show(XZ_UPDATE_RESULT, msg);
         return;
     }
-    if (order <= 0) {
-        snprintf(text, sizeof text, "官网暂无更新\n当前 %s", local);
+    if (!available) {
+        snprintf(text, sizeof text, "暂无更新\n当前 %s", local);
         show(XZ_UPDATE_RESULT, text);
         return;
     }
@@ -136,42 +212,33 @@ void xz_check_update(bool *wifi_up, atomic_bool *cancel, xz_status_fn show) {
     // could run out midway. The installer would recover, but slowly.
     int battery = atomic_load(&battery_percent);
     if (battery >= 0 && battery < 20) {
-        snprintf(text, sizeof text, "发现 %s\n电量低于 20%%，请先充电", remote);
+        snprintf(text, sizeof text, "发现 %s\n电量低于 20%%，请先充电", version);
         show(XZ_UPDATE_RESULT, text);
         return;
     }
     wifi_ap_record_t ap;
     if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK && ap.rssi < -80) {
-        snprintf(text, sizeof text, "发现 %s\nWi-Fi 信号弱，请靠近路由器", remote);
+        snprintf(text, sizeof text, "发现 %s\nWi-Fi 信号弱，请靠近路由器", version);
         show(XZ_UPDATE_RESULT, text);
         return;
     }
-    // Cards installed without the resident installer, or with a damaged one,
-    // fetch it first. Unsupported bootloaders still need USB.
-    if (!ota_recovery_capable() && ota_boot_hook_present() && xz_recovery_needed()) {
-        recovery_view_t view = {show};
-        show(XZ_UPDATING, "正在准备更新程序");
-        bool loaned = xz_codec_memory_loan_begin();
-        xz_check_result_t fetched = loaned
-            ? xz_recovery_install(cancel, false, show_recovery_progress, &view) : XZ_CHECK_CONNECT;
-        if (loaned && !xz_codec_memory_loan_end()) xz_codec_memory_end();
-        if (atomic_load(cancel)) return;
-        if (fetched != XZ_CHECK_OK) {
-            snprintf(text, sizeof text, "发现 %s\n更新程序下载失败，请重试", remote);
-            show(XZ_UPDATE_RESULT, text);
-            return;
-        }
-        recovery_settled = true;
+    // The resident installer must match this build: only it knows the owner
+    // token and plain-HTTP service. A mismatched slot needs the USB migration
+    // package, which writes the recovery partition as a separate segment.
+    if (xz_recovery_needed()) {
+        snprintf(text, sizeof text, "发现 %s\n请通过 USB 安装配套更新程序", version);
+        show(XZ_UPDATE_RESULT, text);
+        return;
     }
-    esp_err_t result = ota_arm(local, remote, cancel);
+    esp_err_t result = ota_arm(local, version, token, cancel);
     if (result != ESP_OK) {
         if (atomic_load(cancel)) return;
         snprintf(text, sizeof text, result == ESP_ERR_NOT_SUPPORTED ?
-                 "发现 %s\n请通过 USB 安装配套更新程序" : "发现 %s\n未能启动安装，请重试", remote);
+                 "发现 %s\n请通过 USB 安装配套更新程序" : "发现 %s\n未能启动安装，请重试", version);
         show(XZ_UPDATE_RESULT, text);
         return;
     }
-    snprintf(text, sizeof text, "发现 %s\n正在进入安装，请保持开机", remote);
+    snprintf(text, sizeof text, "发现 %s\n正在进入安装，请保持开机", version);
     show(XZ_INSTALLING_UPDATE, text);
     vTaskDelay(pdMS_TO_TICKS(1200));
     esp_restart();

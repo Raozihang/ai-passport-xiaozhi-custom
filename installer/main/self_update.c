@@ -56,10 +56,14 @@ static void update_task(void *arg) {
     // Bluetooth is off during self-update, so keep the radio awake for a
     // faster download. Failure only means the default power saving stays on.
     if (started) esp_wifi_set_ps(WIFI_PS_NONE);
+    // A journal with an owner token uses the plain-HTTP update service, which
+    // needs no clock; the official fallback still validates TLS certificates.
+    char token[OTA_TOKEN_BYTES];
+    bool owner = ota_request_token(&request, token);
     for (;;) {
         ui_min_show("OTA WIFI", 0);
         ota_offer_t offer;
-        if (started && wait_wifi() && clock_ready() && ota_read_offer(&offer) &&
+        if (started && wait_wifi() && (owner || clock_ready()) && ota_read_offer(&request, &offer) &&
             ota_apply(&request, &offer) && ota_finish() == ESP_OK) {
             ui_min_show("DONE", 100);
             vTaskDelay(pdMS_TO_TICKS(1800));
