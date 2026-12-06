@@ -1,4 +1,5 @@
 #include "presentation/ui_plays.h"
+#include "presentation/ui_games.h"
 #include "presentation/ui_theme.h"
 #include "services/answer_content.h"
 #include <stdio.h>
@@ -22,10 +23,12 @@ static struct {
     void *user;
 } P;
 
-static const char *const titles[] = {"小智 AI 对话", "答案之书", "蓝牙翻页笔", "障碍躲避游戏", "连接小程序", "返回首页"};
-// Display order is independent of the semantic IDs used by the app worker.
-static const ui_play_id_t menu_plays[] = {UI_PLAY_XIAOZHI, UI_PLAY_ANSWER,
-    UI_PLAY_CLICKER, UI_PLAY_DODGE, UI_PLAY_CONNECT};
+// 菜单位置与语义 ID 解耦;项目顺序由 app 的 ui_play_id_t 决定。
+enum { MENU_COUNT = 8, MENU_ROWS = 4 };
+static const char *const titles[MENU_COUNT] = {"小智 AI 对话", "答案之书", "蓝牙翻页笔", "障碍躲避游戏",
+    UI_GAMES_SNAKE_TITLE, "2048", "连接小程序", "返回首页"};
+static const ui_play_id_t menu_plays[MENU_COUNT - 1] = {UI_PLAY_XIAOZHI, UI_PLAY_ANSWER,
+    UI_PLAY_CLICKER, UI_PLAY_DODGE, UI_PLAY_SNAKE, UI_PLAY_2048, UI_PLAY_CONNECT};
 
 
 static void clear(ui_plays_mode_t mode) {
@@ -39,11 +42,11 @@ void ui_plays_menu(void) {
     if (!P.screen) return;
     clear(MODE_MENU);
     ui_theme_text(P.screen, "玩法", 14, 17, 120, &ui_font_title, UI_INK);
-    char position[16]; snprintf(position, sizeof position, "%u / 6", P.selection + 1);
+    char position[16]; snprintf(position, sizeof position, "%u / %d", P.selection + 1, MENU_COUNT);
     lv_obj_t *count = ui_theme_text(P.screen, position, 164, 17, 62, &ui_font_title, UI_INK);
     lv_obj_set_style_text_align(count, LV_TEXT_ALIGN_RIGHT, 0);
-    unsigned first = P.selection < 4 ? 0 : P.selection - 3;
-    for (unsigned row_index = 0; row_index < 4; ++row_index) {
+    unsigned first = P.selection < MENU_ROWS ? 0 : P.selection - (MENU_ROWS - 1);
+    for (unsigned row_index = 0; row_index < MENU_ROWS; ++row_index) {
         unsigned i = first + row_index;
         bool selected = i == P.selection;
         lv_obj_t *row = ui_theme_panel(P.screen, 14, 58 + row_index * 56, 212, 48, selected);
@@ -71,10 +74,10 @@ bool ui_plays_is_active(void) { return P.screen != NULL; }
 void ui_plays_menu_key(ui_play_key_t key) {
     if (!P.screen || P.mode != MODE_MENU) return;
     if (key == UI_PLAY_BACK) { ui_plays_close(); return; }
-    if (key == UI_PLAY_UP) P.selection = (P.selection + 5) % 6;
-    else if (key == UI_PLAY_DOWN) P.selection = (P.selection + 1) % 6;
+    if (key == UI_PLAY_UP) P.selection = (P.selection + MENU_COUNT - 1) % MENU_COUNT;
+    else if (key == UI_PLAY_DOWN) P.selection = (P.selection + 1) % MENU_COUNT;
     else if (key == UI_PLAY_OK) {
-        if (P.selection == 5) { ui_plays_close(); return; }
+        if (P.selection >= MENU_COUNT - 1) { ui_plays_close(); return; }
         if (P.select && P.select(menu_plays[P.selection], P.user)) {
             // Prevent double-launch while the app worker switches audio/Bluetooth ownership.
             ui_plays_suspend();

@@ -15,7 +15,8 @@ add_executable(render_ui render_ui.c
     "${PRESENTATION}/src/ui_theme.c" "${PRESENTATION}/src/ui_profile.c" "${PRESENTATION}/src/ui_album.c"
     "${PRESENTATION}/src/ui_button_guide.c" "${PRESENTATION}/src/ui_selftest.c"
     "${PRESENTATION}/src/ui_licenses.c" "${PRESENTATION}/src/font_notices.c"
-    "${PRESENTATION}/src/ui_game.c" "${PRESENTATION}/src/bobo_art.c" "${SERVICES}/src/dodge.c"
+    "${PRESENTATION}/src/ui_game.c" "${PRESENTATION}/src/ui_games.c" "${PRESENTATION}/src/bobo_art.c"
+    "${SERVICES}/src/dodge.c" "${SERVICES}/src/snake.c" "${SERVICES}/src/game2048.c"
     "${PRESENTATION}/src/ui_plays.c" "${SERVICES}/src/answer_content.c"
     "${PASSPORT_FONT_DIR}/ui_font_body.c" "${PASSPORT_FONT_DIR}/ui_font_title.c"
     "${PASSPORT_FONT_DIR}/ui_font_answer.c" "${PRESENTATION}/src/lv_font_cn_16.c"
@@ -23,6 +24,7 @@ add_executable(render_ui render_ui.c
 target_include_directories(render_ui PRIVATE "${PRESENTATION}/include" "${SERVICES}/include"
     "${REPO}/components/core/ports/include")
 target_link_libraries(render_ui PRIVATE lvgl m)
+target_compile_definitions(render_ui PRIVATE UI_GAMES_PREVIEW=1)
 set(PASSPORT_PLAIN_FONT_DIR "" CACHE PATH "Optional plain-font reference for pixel-exact comparison")
 if(PASSPORT_PLAIN_FONT_DIR)
     get_target_property(render_sources render_ui SOURCES)
@@ -57,6 +59,15 @@ add_executable(test_game_ui test_game_ui.c
     "${PRESENTATION}/src/lv_font_cn_16.c" "${PRESENTATION}/src/lv_font_cn_24.c")
 target_include_directories(test_game_ui PRIVATE "${PRESENTATION}/include" "${SERVICES}/include")
 target_link_libraries(test_game_ui PRIVATE lvgl m)
+# 2048 / 贪吃蛇页面:真实服务逻辑 + 页面外壳,含结束页(预览钩子)。
+add_executable(test_games_ui test_games_ui.c
+    "${PRESENTATION}/src/ui_theme.c" "${PRESENTATION}/src/ui_games.c"
+    "${SERVICES}/src/snake.c" "${SERVICES}/src/game2048.c"
+    "${PASSPORT_FONT_DIR}/ui_font_body.c" "${PASSPORT_FONT_DIR}/ui_font_title.c"
+    "${PRESENTATION}/src/lv_font_cn_16.c" "${PRESENTATION}/src/lv_font_cn_24.c")
+target_include_directories(test_games_ui PRIVATE "${PRESENTATION}/include" "${SERVICES}/include")
+target_compile_definitions(test_games_ui PRIVATE UI_GAMES_PREVIEW=1)
+target_link_libraries(test_games_ui PRIVATE lvgl m)
 add_executable(test_ui_licenses test_ui_licenses.c
     "${PRESENTATION}/src/ui_theme.c" "${PRESENTATION}/src/ui_profile.c" "${PRESENTATION}/src/ui_album.c"
     "${PRESENTATION}/src/ui_licenses.c" "${PRESENTATION}/src/font_notices.c"
@@ -66,13 +77,14 @@ add_executable(test_ui_licenses test_ui_licenses.c
 target_include_directories(test_ui_licenses PRIVATE "${PRESENTATION}/include" "${SERVICES}/include"
     "${REPO}/components/core/ports/include")
 target_link_libraries(test_ui_licenses PRIVATE lvgl m)
-foreach(target render_ui test_plays_navigation test_game_ui test_ui_licenses)
+foreach(target render_ui test_plays_navigation test_game_ui test_games_ui test_ui_licenses)
     target_sources(${target} PRIVATE "${PASSPORT_FONT_DIR}/ui_font_caption.c" "${PASSPORT_FONT_DIR}/ui_font_book.c")
     target_compile_options(${target} PRIVATE -UNDEBUG)
 endforeach()
 enable_testing()
 add_test(NAME plays_navigation COMMAND test_plays_navigation)
 add_test(NAME game_navigation COMMAND test_game_ui)
+add_test(NAME games_navigation COMMAND test_games_ui)
 add_test(NAME licenses_navigation COMMAND test_ui_licenses)
 add_library(passport_font_test_codec OBJECT "${PRESENTATION}/src/passport_font_blocks.c" "${PRESENTATION}/vendor/puff/puff.c")
 target_include_directories(passport_font_test_codec PRIVATE "${PRESENTATION}/include")
@@ -83,7 +95,7 @@ target_include_directories(test_font_blocks PRIVATE "${PRESENTATION}/include")
 target_compile_options(test_font_blocks PRIVATE -UNDEBUG)
 target_link_libraries(test_font_blocks PRIVATE lvgl ZLIB::ZLIB)
 add_test(NAME font_blocks COMMAND test_font_blocks)
-foreach(target render_ui test_plays_navigation test_game_ui test_ui_licenses)
+foreach(target render_ui test_plays_navigation test_game_ui test_games_ui test_ui_licenses)
     target_sources(${target} PRIVATE "${PRESENTATION}/src/passport_font_blocks.c" "${PRESENTATION}/vendor/puff/puff.c")
     target_link_libraries(${target} PRIVATE ZLIB::ZLIB)
 endforeach()

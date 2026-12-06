@@ -7,6 +7,7 @@
 #include "presentation/bobo_art.h"
 #include "presentation/ui_plays.h"
 #include "presentation/ui_game.h"
+#include "presentation/ui_games.h"
 #include "presentation/ui_button_guide.h"
 #include "presentation/ui_selftest.h"
 #include "presentation/ui_licenses.h"
@@ -187,6 +188,29 @@ int main(int argc, char **argv) {
         v.phase=XZ_STANDBY;v.revision++;strcpy(v.detail,"按对话开始聊天");
         ui_xiaozhi_update(&v,NULL);screenshot("radio-return");
         ui_xiaozhi_close();return 0;
+    }
+    if(getenv("GAMES_PREVIEW_ONLY")) {
+        ui_plays_open(NULL, NULL, NULL);
+        ui_plays_suspend();
+        ui_games_open(UI_GAMES_SNAKE, 12, NULL, NULL);
+        screenshot("snake-ready");
+        ui_games_key(UI_GAMES_KEY_OK);
+        for (unsigned i = 0; i < 3; ++i) { lv_tick_inc(300); lv_timer_handler(); }
+        screenshot("snake-running");
+        ui_games_preview_finish(23);
+        screenshot("snake-over");
+        ui_games_key(UI_GAMES_KEY_BACK); lv_tick_inc(40); lv_timer_handler();
+        ui_plays_menu(); ui_plays_suspend();
+        ui_games_open(UI_GAMES_2048, 512, NULL, NULL);
+        screenshot("2048-start");
+        for (unsigned i = 0; i < 8; ++i) {
+            ui_games_key(i % 2 ? UI_GAMES_KEY_DOWN : UI_GAMES_KEY_UP);
+            lv_tick_inc(40); lv_timer_handler();
+        }
+        screenshot("2048-mid");
+        ui_games_preview_finish(1536);
+        screenshot("2048-over");
+        return 0;
     }
     bool factory_boot = getenv("SELFTEST_PREVIEW_ONLY") != NULL;
     // app_main skips navigation and saved-avatar restoration in factory boot.
