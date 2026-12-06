@@ -7,6 +7,12 @@
 #include <string.h>
 #include "xiaozhi_volume_digits.inc"
 #include "../../../../assets/installer/wechat_code.inc"
+/* Wikipe-tan companion art (CC BY-SA 3.0), the same layered A4 masks the old
+ * companion home page used: trimmed alpha planes tinted at draw time. The
+ * XiaoZhi standby/chat page is the companion page, so its character is the
+ * built-in art instead of the old FoloToy portrait pack in the companion
+ * partition; companion_avatar() is only an optional fallback for other pages. */
+#include "ui_companion_art.inc"
 
 static const lv_image_dsc_t install_wechat_code = {
   .header = {.magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_I1,
@@ -37,6 +43,8 @@ static const setting_item_t settings_items[] = {
 enum { MENU_COUNT = sizeof settings_items / sizeof settings_items[0], UPDATE_ROW = MENU_COUNT - 4 };
 static struct {
   lv_obj_t *root, *previous, *portrait, *message, *badge, *radio_meter, *update_dots;
+  lv_obj_t *char_canvas, *art_eye_white, *art_eye_open, *art_eye_closed;
+  lv_obj_t *art_mouth, *art_mouth_smile, *art_mouth_talk, *art_blush;
   lv_obj_t *choice[MENU_COUNT], *caption[MENU_COUNT], *icon[MENU_COUNT], *volume_value, *volume_bar;
   lv_timer_t *motion;
   ui_battery_icon_t battery;
@@ -252,6 +260,80 @@ static void radio_draw(lv_event_t *event) {
     lv_area_t a = {x,y,x+7,y+(int)h-1}; lv_draw_rect(layer,&bar,&a);
   }
 }
+// ------------------------------------------------- built-in companion art
+// Whichever avatar index the cloud selects, the standby/chat page shows the
+// built-in Wikipe-tan art. Character layers are tinted A4 masks; moods only
+// toggle layers and the blush opacity, so a blink costs neither a bitmap nor
+// a decoded frame.
+static lv_obj_t *art_layer(lv_obj_t *parent, const lv_image_dsc_t *dsc, int x,
+                           int y, uint32_t color, lv_opa_t opa) {
+  lv_obj_t *image = lv_image_create(parent);
+  lv_image_set_src(image, dsc);
+  lv_obj_set_pos(image, x, y);
+  lv_obj_set_style_image_recolor(image, lv_color_hex(color), 0);
+  lv_obj_set_style_image_recolor_opa(image, opa, 0);
+  lv_obj_remove_flag(image, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+  return image;
+}
+static void art_visible(lv_obj_t *object, bool shown) {
+  if (shown) lv_obj_remove_flag(object, LV_OBJ_FLAG_HIDDEN);
+  else lv_obj_add_flag(object, LV_OBJ_FLAG_HIDDEN);
+}
+// Draw order = navy dress, back hair, skin, warm-white apron, the three puzzle
+// ornaments, then the expression layers.
+static void build_character(int y) {
+  lv_obj_t *slot = lv_obj_create(X.root);
+  lv_obj_remove_style_all(slot);
+  lv_obj_set_pos(slot, (240 - COMPANION_CANVAS_W) / 2, y);
+  lv_obj_set_size(slot, COMPANION_CANVAS_W, COMPANION_CANVAS_H);
+  lv_obj_remove_flag(slot, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+  X.char_canvas = X.portrait = slot;
+  art_layer(slot, &companion_dress, COMPANION_DRESS_X, COMPANION_DRESS_Y,
+            COMPANION_DRESS_COLOR, LV_OPA_COVER);
+  art_layer(slot, &companion_hair, COMPANION_HAIR_X, COMPANION_HAIR_Y,
+            COMPANION_HAIR_COLOR, LV_OPA_COVER);
+  art_layer(slot, &companion_skin, COMPANION_SKIN_X, COMPANION_SKIN_Y,
+            COMPANION_SKIN_COLOR, LV_OPA_COVER);
+  art_layer(slot, &companion_apron, COMPANION_APRON_X, COMPANION_APRON_Y,
+            COMPANION_APRON_COLOR, LV_OPA_COVER);
+  art_layer(slot, &companion_puzzle_l, COMPANION_PUZZLE_L_X, COMPANION_PUZZLE_L_Y,
+            COMPANION_PUZZLE_L_COLOR, LV_OPA_COVER);
+  art_layer(slot, &companion_puzzle_r, COMPANION_PUZZLE_R_X, COMPANION_PUZZLE_R_Y,
+            COMPANION_PUZZLE_R_COLOR, LV_OPA_COVER);
+  art_layer(slot, &companion_puzzle_c, COMPANION_PUZZLE_C_X, COMPANION_PUZZLE_C_Y,
+            COMPANION_PUZZLE_C_COLOR, LV_OPA_COVER);
+  X.art_eye_white = art_layer(slot, &companion_eyes_white, COMPANION_EYES_WHITE_X,
+      COMPANION_EYES_WHITE_Y, COMPANION_EYES_WHITE_COLOR, LV_OPA_COVER);
+  X.art_eye_open = art_layer(slot, &companion_eyes_open, COMPANION_EYES_OPEN_X,
+      COMPANION_EYES_OPEN_Y, COMPANION_EYES_OPEN_COLOR, LV_OPA_COVER);
+  X.art_eye_closed = art_layer(slot, &companion_eyes_closed, COMPANION_EYES_CLOSED_X,
+      COMPANION_EYES_CLOSED_Y, COMPANION_EYES_CLOSED_COLOR, LV_OPA_COVER);
+  X.art_mouth = art_layer(slot, &companion_mouth, COMPANION_MOUTH_X,
+      COMPANION_MOUTH_Y, COMPANION_MOUTH_COLOR, LV_OPA_COVER);
+  X.art_mouth_smile = art_layer(slot, &companion_mouth_smile, COMPANION_MOUTH_SMILE_X,
+      COMPANION_MOUTH_SMILE_Y, COMPANION_MOUTH_SMILE_COLOR, LV_OPA_COVER);
+  X.art_mouth_talk = art_layer(slot, &companion_mouth_talk, COMPANION_MOUTH_TALK_X,
+      COMPANION_MOUTH_TALK_Y, COMPANION_MOUTH_TALK_COLOR, LV_OPA_COVER);
+  X.art_blush = art_layer(slot, &companion_blush, COMPANION_BLUSH_X,
+      COMPANION_BLUSH_Y, COMPANION_BLUSH_COLOR, LV_OPA_40);
+}
+// Mood: 0 idle, 1 listening, 2 thinking, 3 talking. A blink hides the open
+// eyes for one beat; listening already keeps them closed.
+static void art_expression(unsigned mood) {
+  uint32_t age = lv_tick_elaps(X.expression_at);
+  bool blink = lv_tick_elaps(X.blink_started) >= X.blink_delay;
+  bool talk = mood == 3 && ((age / 190) % 2);
+  bool eyes_open = mood != 1 && !blink;
+  art_visible(X.art_eye_white, eyes_open);
+  art_visible(X.art_eye_open, eyes_open);
+  art_visible(X.art_eye_closed, !eyes_open);
+  art_visible(X.art_mouth, mood != 1 && !talk);
+  art_visible(X.art_mouth_smile, mood == 1);
+  art_visible(X.art_mouth_talk, talk);
+  lv_obj_set_style_image_recolor_opa(X.art_blush,
+      mood == 1 ? LV_OPA_70 : mood == 3 ? LV_OPA_50 : mood == 2 ? LV_OPA_20
+                                             : LV_OPA_40, 0);
+}
 static void motion(lv_timer_t *timer) {
   if (X.update_dots) {
     X.dot_count = X.dot_count % 3 + 1;
@@ -271,69 +353,37 @@ static void motion(lv_timer_t *timer) {
     if(timer){if(delay){lv_timer_set_period(timer,delay);lv_timer_resume(timer);}else lv_timer_pause(timer);}
     return;
   }
-  if (!X.root || !X.portrait || !X.art || !X.art->frames) {
+  if (!X.root || !X.char_canvas) {
     if (timer) lv_timer_pause(timer);
     return;
   }
-  uint32_t age = lv_tick_elaps(X.expression_at);
   uint32_t blink = lv_tick_elaps(X.blink_started);
-  if (blink >= X.blink_delay + 140) {
+  if (blink >= X.blink_delay + 160) {
     X.blink_started = lv_tick_get(); blink = 0;
     X.blink_delay = 3400 + (++X.blink_cycle * 791 + X.view.avatar * 421) % 2000;
   }
-  unsigned frame = COMPANION_IDLE;
+  unsigned mood = 0;
   bool speaking = X.page == CHAT && X.view.output_active &&
       (X.view.phase == XZ_SPEAK || X.view.phase == XZ_FAREWELL || X.view.phase == XZ_WELCOME);
-  uint32_t next = blink < X.blink_delay ? X.blink_delay - blink : X.blink_delay + 140 - blink;
   if (X.page == CHAT) {
-    if (X.view.phase == XZ_LISTEN) frame = COMPANION_LISTEN;
-    else if (X.view.phase == XZ_THINK) frame = COMPANION_THINK;
-    else if (speaking) {
-      frame = (age / 180) % 2 ? COMPANION_IDLE : COMPANION_TALK;
-      if (180 - age % 180 < next) next = 180 - age % 180;
-    } else if (X.view.phase == XZ_READY && X.greeting && age < 650) {
-      frame = COMPANION_HAPPY;
-      if (650 - age < next) next = 650 - age;
-    }
+    if (X.view.phase == XZ_LISTEN) mood = 1;
+    else if (X.view.phase == XZ_THINK) mood = 2;
+    else if (speaking) mood = 3;
   }
-  if (blink >= X.blink_delay) frame = speaking ? COMPANION_HAPPY : COMPANION_BLINK;
-  if (frame != X.frame) {
-    lv_image_set_src(X.portrait, &X.art->frames[frame]);
-    X.frame = frame;
-  }
-  // Idle wakes only for the next blink, not at animation-frame frequency.
+  art_expression(mood);
+  // Idle wakes only for the next blink; talking also animates the mouth.
+  uint32_t next = blink < X.blink_delay ? X.blink_delay - blink : X.blink_delay + 160 - blink;
+  if (mood == 3 && next > 190) next = 190;
   if (timer) lv_timer_set_period(timer, next ? next : 1);
-}
-static void speaking_mouth(lv_event_t *event) {
-  // Native geometry on the existing portrait: no extra bitmap, object or timer.
-  // The male's old 13x9 mouth was difficult to read at 144px.
-  if (X.view.avatar!=1 || !X.view.output_active || X.page!=CHAT ||
-      (X.frame!=COMPANION_TALK && X.frame!=COMPANION_HAPPY) ||
-      (X.view.phase!=XZ_SPEAK && X.view.phase!=XZ_FAREWELL && X.view.phase!=XZ_WELCOME)) return;
-  lv_area_t face; lv_obj_get_coords(lv_event_get_target_obj(event),&face);
-  lv_layer_t *layer=lv_event_get_layer(event);
-  lv_draw_rect_dsc_t mouth; lv_draw_rect_dsc_init(&mouth);
-  mouth.bg_opa=LV_OPA_COVER; mouth.bg_color=lv_color_hex(0x56251F);
-  mouth.radius=LV_RADIUS_CIRCLE; mouth.border_width=1;
-  mouth.border_color=lv_color_hex(0x8C4232); mouth.border_opa=LV_OPA_COVER;
-  lv_area_t open={face.x1+64,face.y1+107,face.x1+84,face.y1+123};
-  lv_draw_rect(layer,&mouth,&open);
-  mouth.bg_color=lv_color_hex(0xDE785E); mouth.border_width=0; mouth.radius=4;
-  lv_area_t tongue={face.x1+68,face.y1+117,face.x1+80,face.y1+122};
-  lv_draw_rect(layer,&mouth,&tongue);
 }
 static void show_portrait(int y) {
   if (X.view.avatar==XZ_OFFICIAL_AVATAR) {
     X.portrait=ui_official_stage(X.root,y);motion(X.motion);return;
   }
-  if (!X.art || !X.art->frames) {
-    center(text("形象资源未就绪", 20, y + 64, 200, &ui_font_title, XZ_UI_INK));
-    return;
-  }
-  X.portrait = lv_image_create(X.root);
-  lv_obj_add_event_cb(X.portrait,speaking_mouth,LV_EVENT_DRAW_POST,NULL);
-  lv_obj_set_pos(X.portrait, 48, y);
-  X.frame = COMPANION_FACE_COUNT;
+  // The standby/chat page always has the built-in companion art, so there is
+  // no "art not ready" fallback any more.
+  build_character(y);
+  art_expression(0);
   motion(X.motion);
   lv_timer_resume(X.motion);
 }
@@ -342,6 +392,9 @@ static void render_page(void) {
   X.welcome_drawn = false;
   lv_obj_clean(X.root);
   X.portrait = X.message = X.badge = X.volume_value = X.volume_bar = X.radio_meter = X.update_dots = NULL;
+  X.char_canvas = NULL;
+  X.art_eye_white = X.art_eye_open = X.art_eye_closed = X.art_mouth =
+      X.art_mouth_smile = X.art_mouth_talk = X.art_blush = NULL;
   memset(X.choice, 0, sizeof X.choice); memset(X.caption, 0, sizeof X.caption);
   memset(X.icon, 0, sizeof X.icon);
   if (X.page == CHAT && X.view.phase == XZ_SETUP) {
@@ -662,7 +715,6 @@ void ui_xiaozhi_open_home(const companion_portrait_t *portrait) {
 }
 void ui_xiaozhi_show_home(void) {
   if (!X.root) {
-    if (!home_art) return;
     home_view.phase = XZ_STANDBY;
     ui_xiaozhi_open(&home_view, home_art);
     return;
@@ -753,7 +805,7 @@ void ui_xiaozhi_update(const xz_view_t *v, const companion_portrait_t *art) {
   if (X.page == CHAT && controls_changed) X.selection = 0;
   // Keep the portrait, speech bubble and controls alive across speech updates.
   // Changing a sentence or moving focus must not invalidate a full LCD frame.
-  if (!show_fault && X.badge && ((X.portrait != NULL) == (official || (art && art->frames))) &&
+  if (!show_fault && X.badge && X.portrait &&
       (X.page == APPEARANCE || chat_control_count(v->phase) == 3)) {
     if (X.page == CHAT) {
       if (phase_changed || link_changed) {
