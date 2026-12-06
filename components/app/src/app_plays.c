@@ -8,6 +8,7 @@
 #include "platform/platform_factory.h"
 #include "platform/platform_clicker.h"
 #include "presentation/ui_plays.h"
+#include "presentation/ui_home.h"
 #include "presentation/ui_game.h"
 #include "presentation/ui_button_guide.h"
 #include "services/answer_picker.h"
@@ -24,7 +25,7 @@
 #include <stdatomic.h>
 #include <string.h>
 
-enum { PLAY_CLOSED = -2, PLAY_MENU = -1 };
+enum { PLAY_CLOSED = -2, PLAY_MENU = -1, PLAY_HOME = -3 };
 typedef enum { EVENT_KEY, EVENT_SELECT, EVENT_VOICE_CHECK } event_kind_t;
 typedef struct { event_kind_t kind; int value, argument; uint64_t at_ms; uint32_t generation; } play_event_t;
 static const char *TAG = "plays";
@@ -43,7 +44,12 @@ static unsigned connect_open_generation;
 // Worker-owned intent belongs to the page where a use was selected. Sleeping
 // temporarily disables transport without turning the use-selection page on.
 static bool clicker_enabled, clicker_sleep_paused;
-static bool xz_confirm_armed;
+static bool xz_confirm_armed, home_confirm_armed;
+// Set once the companion home page exists. Child pages that were entered from
+// it return there instead of ending the plays lifetime.
+static bool home_available;
+// Page that launched the currently active child: PLAY_HOME or PLAY_MENU.
+static int play_origin = PLAY_MENU;
 // 覆盖页（名片/背单词）在按下时消费掉了 UP/DOWN，同一按住的 LONG 不能再落到
 // 对话页长按快捷方式（否则“用上键关名片”会立刻被 LONG 重新打开）。
 static bool xz_overlay_press[2];
@@ -130,7 +136,7 @@ static bool select_play(ui_play_id_t play, void *user) {
 }
 bool app_plays_voice_check(void) {
     int mode = atomic_load(&active);
-    if (!queue || (mode != PLAY_MENU && mode != UI_PLAY_XIAOZHI) ||
+    if (!queue || (mode != PLAY_MENU && mode != UI_PLAY_XIAOZHI && mode != PLAY_HOME) ||
         play_sleep_blocked(&sleep_gate) || !xiaozhi_stopped()) return false;
     bool expected = false;
     if (!atomic_compare_exchange_strong(&voice_check_pending, &expected, true)) return false;
@@ -140,9 +146,17 @@ bool app_plays_voice_check(void) {
 }
 static void exited(void *user) {
     (void)user;
-    atomic_store(&active, PLAY_CLOSED);
     atomic_fetch_add(&input_generation, 1);
     atomic_store(&abort_microphone, true);
+    if (home_available) {
+        // The menu was opened from the companion home: return to it and keep
+        // the worker (and its input generation) alive.
+        atomic_store(&active, PLAY_HOME);
+        play_origin = PLAY_HOME;
+        ui_home_show();
+        return;
+    }
+    atomic_store(&active, PLAY_CLOSED);
     if (C.exit) C.exit(C.user);
 }
 static void child_exited(void *user) {
@@ -210,7 +224,9 @@ static void mic_finish(uint64_t ended_ms) {
     }
 }
 static bool launch(int play) {
-    if (atomic_load(&active) != PLAY_MENU || play < 0 || play > UI_PLAY_CONNECT) return true;
+    int from = atomic_load(&active);
+    if ((from != PLAY_MENU && from != PLAY_HOME) || play < 0 || play > UI_PLAY_CONNECT) return true;
+    play_origin = from;
     cancel_microphone();
     char sn[24] = {0}, key[HAL_IDENTITY_KEY_CAP] = {0};
     bool identity_ready = play != UI_PLAY_CONNECT;
@@ -228,7 +244,12 @@ static bool launch(int play) {
     if (!identity_ready) {
         // Selection already suspended the menu. Restore it, but never publish
         // a seemingly valid onboarding QR with missing/truncated credentials.
-        ui_plays_menu();
+        if (play_origin == PLAY_HOME && home_available) {
+            atomic_store(&active, PLAY_HOME);
+            ui_home_show();
+        } else {
+            ui_plays_menu();
+        }
         platform_lvgl_unlock();
         return true;
     }
@@ -326,6 +347,68 @@ static void button(const play_event_t *event) {
                 (action == CLICKER_PHONE_PREV || action == CLICKER_PHONE_NEXT))
                 action = action == CLICKER_PHONE_PREV ? CLICKER_PHONE_NEXT : CLICKER_PHONE_PREV;
             ui_plays_clicker_feedback(label, platform_clicker_send(action));
+        }
+        platform_lvgl_unlock();
+        return;
+    }
+    if (mode == PLAY_HOME) {
+        ui_play_key_t key;
+        if (index < 2 && kind == HAL_BTN_PRESS) key = index == 0 ? UI_PLAY_UP : UI_PLAY_DOWN;
+        else if (index < 2 && kind == HAL_BTN_LONG) key = index == 0 ? UI_PLAY_UP_HOLD : UI_PLAY_DOWN_HOLD;
+        else if (index < 2 && kind == HAL_BTN_DOUBLE) key = index == 0 ? UI_PLAY_UP_DOUBLE : UI_PLAY_DOWN_DOUBLE;
+        else if (index == 2 && kind == HAL_BTN_PRESS) { home_confirm_armed = true; return; }
+        else if (index == 2 && home_confirm_armed && (kind == HAL_BTN_LONG || kind == HAL_BTN_RELEASE)) {
+            key = kind == HAL_BTN_LONG ? UI_PLAY_BACK : UI_PLAY_OK;
+            home_confirm_armed = false;
+        } else return;
+        if (!platform_lvgl_lock(300)) return;
+        if (ui_card_is_active()) {
+            // Name card is an overlay: any key of this gesture returns home.
+            ui_card_close();
+            platform_lvgl_unlock();
+            return;
+        }
+        if (ui_vocab_is_active()) {
+            ui_vocab_result_t result = ui_vocab_key(key);
+            switch (result.action) {
+            case UI_VOCAB_GRADE: {
+                if (!xz_vocab_grade(result.item, result.q, result.familiar)) {
+                    ESP_LOGW(TAG, "背单词作答队列已满，丢弃 i=%u", result.item);
+                    ui_vocab_result_t dropped = ui_vocab_grade_dropped();
+                    if (dropped.next_page) vocab_next_page();
+                }
+                if (result.next_page) vocab_next_page();
+                break;
+            }
+            case UI_VOCAB_EXIT: ui_vocab_close(); xz_vocab_cancel(); break;
+            case UI_VOCAB_RETRY: (void)xz_vocab_retry(); break;
+            case UI_VOCAB_CONTINUE: (void)xz_vocab_continue(); break;
+            case UI_VOCAB_NEXT_DAY:
+                if (!xz_vocab_next_day()) ui_vocab_show_needs_network();
+                break;
+            default: break;
+            }
+            platform_lvgl_unlock();
+            return;
+        }
+        ui_home_action_t home_action = ui_home_key(key);
+        if (home_action == UI_HOME_XIAOZHI) {
+            platform_lvgl_unlock();
+            post(EVENT_SELECT, UI_PLAY_XIAOZHI, 0);
+            return;
+        }
+        if (home_action == UI_HOME_PLAYS) {
+            play_origin = PLAY_HOME;
+            atomic_fetch_add(&input_generation, 1);
+            atomic_store(&active, PLAY_MENU);
+            ui_plays_open(select_play, exited, NULL);
+            platform_lvgl_unlock();
+            return;
+        }
+        if (home_action == UI_HOME_CARD) ui_card_open();
+        else if (home_action == UI_HOME_VOCAB) {
+            ui_vocab_open();
+            if (!xz_vocab_fetch()) ui_vocab_show_error(VOCAB_ERROR_SERVICE);
         }
         platform_lvgl_unlock();
         return;
@@ -513,6 +596,14 @@ static void refresh(uint64_t now) {
     // Apply vocabulary results even when the page is no longer visible, so a
     // READY payload that raced with closing is freed instead of leaked.
     if (mode == UI_PLAY_XIAOZHI) vocab_drain_events();
+    if (mode == PLAY_HOME) {
+        // The home owns no worker-driven animation; refresh the network badge
+        // and free/apply any vocabulary result that raced with closing.
+        vocab_drain_events();
+        ui_home_set_network(xiaozhi_wifi_online());
+        platform_lvgl_unlock();
+        return;
+    }
     if (mode == UI_PLAY_ANSWER) {
         ab_session_view_t view = ab_session_view(&session);
         ui_plays_answer(&view, ab_audio_level_units(meter.summary.current_centidbfs), now);
@@ -586,7 +677,8 @@ static void worker(void *arg) {
         sync_clicker_owner();
         if (xz_leaving && xiaozhi_stopped() && platform_lvgl_lock(100)) {
             xz_view_t view; xiaozhi_snapshot(&view);
-            if (C.voice_home) {
+            bool back_home = home_available && play_origin == PLAY_HOME;
+            if (C.voice_home && !back_home) {
                 // A bounded serial check must stop its microphone, but must
                 // never reveal the legacy selector/profile in this edition.
                 ui_xiaozhi_update(&view, companion_avatar(view.avatar));
@@ -602,14 +694,19 @@ static void worker(void *arg) {
                 // drop it before ui_xiaozhi_close() deletes that screen under it.
                 if (ui_vocab_is_active()) { ui_vocab_close(); xz_vocab_cancel(); }
                 if (ui_card_is_active()) ui_card_close();
-                ui_xiaozhi_close(); child_exited(NULL);
+                ui_xiaozhi_close();
+                if (back_home) {
+                    atomic_store(&active, PLAY_HOME);
+                    ui_home_show();
+                } else child_exited(NULL);
             }
             xz_leaving = false;
             platform_lvgl_unlock();
         }
         if (voice_check_return_home && !voice_check_deadline && xiaozhi_stopped() &&
-            atomic_load(&active) == PLAY_MENU && platform_lvgl_lock(100)) {
-            ui_plays_close();
+            (atomic_load(&active) == PLAY_MENU || atomic_load(&active) == PLAY_HOME) &&
+            platform_lvgl_lock(100)) {
+            if (atomic_load(&active) == PLAY_MENU) ui_plays_close();
             voice_check_return_home = false;
             atomic_store(&voice_check_pending, false);
             platform_lvgl_unlock();
@@ -633,8 +730,8 @@ static void worker(void *arg) {
         // transitions and sleep preparation. PCM reads provide their own
         // pacing while recording.
         int mode = atomic_load(&active);
-        bool timely = (mode != PLAY_CLOSED && mode != PLAY_MENU) || pending_launch >= 0 ||
-                      play_sleep_blocked(&sleep_gate);
+        bool timely = (mode != PLAY_CLOSED && mode != PLAY_MENU && mode != PLAY_HOME) ||
+                      pending_launch >= 0 || play_sleep_blocked(&sleep_gate);
         TickType_t wait = mic_owned ? 0 : pdMS_TO_TICKS(timely ? 25 : 500);
         if (xQueueReceive(queue, &event, wait) == pdTRUE) {
             switch (event.kind) {
@@ -647,14 +744,15 @@ static void worker(void *arg) {
                 case EVENT_VOICE_CHECK:
                     if (event.generation != atomic_load(&input_generation) ||
                         play_sleep_blocked(&sleep_gate) || !xiaozhi_stopped() ||
-                        (atomic_load(&active) != PLAY_MENU && atomic_load(&active) != UI_PLAY_XIAOZHI) ||
+                        (atomic_load(&active) != PLAY_MENU && atomic_load(&active) != PLAY_HOME &&
+                         atomic_load(&active) != UI_PLAY_XIAOZHI) ||
                         now_ms() >= event.at_ms + 45000u) {
                         atomic_store(&voice_check_pending, false);
                         break;
                     }
                     voice_check_deadline = event.at_ms + 45000u;
                     voice_check_return_home = true;
-                    if (atomic_load(&active) == PLAY_MENU) {
+                    if (atomic_load(&active) == PLAY_MENU || atomic_load(&active) == PLAY_HOME) {
                         pending_launch = UI_PLAY_XIAOZHI;
                         pending_launch_generation = event.generation;
                     } else { xz_restart = true; xz_setup = false; xz_leaving = false; }
@@ -742,6 +840,20 @@ bool app_plays_open(int best) {
     atomic_store(&active, PLAY_MENU);
     ui_plays_open(select_play, exited, NULL);
     return true;
+}
+bool app_plays_open_home(int best) {
+    if (!queue || atomic_load(&active) != PLAY_CLOSED) return false;
+    best_score = best;
+    atomic_fetch_add(&input_generation, 1);
+    if (!ui_home_open()) return false;
+    home_available = true;
+    play_origin = PLAY_HOME;
+    atomic_store(&active, PLAY_HOME);
+    if (C.home_opened) C.home_opened(C.user);
+    return true;
+}
+bool app_plays_home_active(void) {
+    return home_available && atomic_load(&active) == PLAY_HOME;
 }
 bool app_plays_active(void) { return atomic_load(&active) != PLAY_CLOSED; }
 bool app_plays_open_xiaozhi(int best) {

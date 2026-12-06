@@ -104,6 +104,7 @@ static bool note_portal_activity(void) {
 #endif
 #if PERIPH_DISPLAY
 #include "presentation/ui_profile.h"
+#include "presentation/ui_home.h"
 #include "presentation/ui_xiaozhi.h"
 #include "presentation/ui_album.h"
 #include "presentation/ui_game.h"
@@ -1461,12 +1462,12 @@ static void show_startup_brand(void) {
     ESP_LOGI(TAG, "startup_brand complete=%d", shown);
     s_button_guide_active = false;
 }
-static bool start_boot_xiaozhi(void) {
+static bool start_boot_home(void) {
     if (!PASSPORT_XIAOZHI_EDITION) return false;
     s_button_guide_active = true; // Consume the wake/boot gesture through release.
     while (!platform_lvgl_lock(500)) vTaskDelay(pdMS_TO_TICKS(50));
     platform_lvgl_nav_enable(false);
-    bool opened = app_plays_open_xiaozhi(s_profile.game_best);
+    bool opened = app_plays_open_home(s_profile.game_best);
     if (!opened) { ui_boot_close(); platform_lvgl_nav_enable(true); }
     platform_lvgl_unlock();
     if (opened) {
@@ -1753,6 +1754,7 @@ static void show_unknown_battery(void) {
     if (platform_lvgl_lock(0)) {
         ui_profile_set_battery(-1, 0);
         ui_xiaozhi_set_battery(-1, 0);
+        ui_home_set_battery(-1, 0);
         platform_lvgl_unlock();
     }
 #endif
@@ -1999,6 +2001,7 @@ static bool battery_sample(void) {
     if (platform_lvgl_lock(1)) {
         ui_profile_set_battery(pct, lvl);
         ui_xiaozhi_set_battery(pct, lvl);
+        ui_home_set_battery(pct, lvl);
         platform_lvgl_unlock();
         return true;
     }
@@ -2557,6 +2560,8 @@ static int at_test_entry(bool voice, char *out, int n) {
     } else {
         bool accepted = false;
         if (voice) {
+            // This edition boots into the companion home, so Plays is already
+            // active; launch the bounded voice check from there.
             if (!app_plays_active() && ui_profile_is_active() && app_plays_open(s_profile.game_best))
                 platform_lvgl_nav_enable(false);
             accepted = app_plays_voice_check();
@@ -2918,7 +2923,10 @@ void app_run(void) {
 #if PERIPH_BLE
     plays_config.identity = s_id;
     plays_config.game_result = on_game_result;
-    if (PASSPORT_XIAOZHI_EDITION) plays_config.voice_opened = on_boot_voice_opened;
+    if (PASSPORT_XIAOZHI_EDITION) {
+        plays_config.voice_opened = on_boot_voice_opened;
+        plays_config.home_opened = on_boot_voice_opened;
+    }
 #endif
 #if PERIPH_AUDIO && PERIPH_BLE && !AUDIO_MIC_PASSTHROUGH_TEST
     plays_config.audio = s_au.audio;
@@ -2984,12 +2992,12 @@ void app_run(void) {
 #endif
     (void)factory_mode;
 #if PERIPH_DISPLAY && PERIPH_BUTTON && PERIPH_BLE
-    // Both cold boot and deep wake take this route. xiaozhi_start(false) uses
-    // saved Wi-Fi when available and opens provisioning otherwise; it never
-    // clears credentials. Factory boot has already returned above.
+    // Both cold boot and deep wake take this route. The companion home is the
+    // landing page; the XiaoZhi voice page starts only when the user picks it
+    // from the application grid. Factory boot has already returned above.
     if (!woke_from_deep_sleep) show_startup_brand();
-    if (start_boot_xiaozhi()) {
-        ESP_LOGI(TAG, "小智版启动：进入 Wi-Fi / 激活 / 对话流程");
+    if (start_boot_home()) {
+        ESP_LOGI(TAG, "小智版启动：进入小智首页（对话/名片/背单词在应用网格内）");
         return;
     }
 #endif

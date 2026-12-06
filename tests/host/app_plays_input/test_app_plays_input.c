@@ -249,6 +249,26 @@ ui_click_action_t ui_plays_clicker_key(ui_play_key_t key) {
     return key == UI_PLAY_BACK ? UI_CLICK_ACTION_EXIT : next_clicker_action;
 }
 void ui_plays_clicker_feedback(const char *action, bool queued) { (void)action; (void)queued; }
+// Companion home boundary double: the home page itself is covered by the
+// native LVGL tests; here only the worker's open/return/action contract matters.
+static bool fake_home_active;
+static unsigned home_opens, home_shows;
+static ui_home_action_t next_home_action;
+bool ui_home_open(void) { assert(lock_depth()); ++home_opens; fake_home_active = true; return true; }
+void ui_home_show(void) { assert(lock_depth()); ++home_shows; fake_home_active = true; }
+bool ui_home_is_active(void) { return fake_home_active; }
+ui_home_action_t ui_home_key(ui_play_key_t key) {
+    assert(lock_depth());
+    (void)key;
+    ui_home_action_t action = next_home_action;
+    next_home_action = UI_HOME_NONE;
+    return action;
+}
+void ui_home_set_network(bool online) { (void)online; }
+void ui_home_set_battery(int percent, int level) { (void)percent; (void)level; }
+void ui_home_close(void) { fake_home_active = false; }
+bool xiaozhi_wifi_online(void) { return false; }
+int xiaozhi_wifi_rssi(void) { return -70; }
 void ui_game_set_best(int best) { (void)best; }
 void ui_game_open(ui_game_exit_cb_t exit, void *user) { (void)exit; (void)user; }
 void ui_game_set_result_cb(ui_game_result_cb_t cb, void *user) { (void)cb; (void)user; }
@@ -324,6 +344,12 @@ static void reset_app(void) {
     during_lvgl_lock = NULL;
     memset(key_generation, 0, sizeof(key_generation));
     mic_owned = false;
+    home_available = false;
+    home_confirm_armed = false;
+    play_origin = PLAY_MENU;
+    next_home_action = UI_HOME_NONE;
+    fake_home_active = false;
+    home_opens = home_shows = 0;
     pending_scores = (play_scores_t){0};
     fake_ms = 1000; empty_steps = lvgl_depth = 0;
     random_calls = acquire_calls = release_calls = read_calls = 0;

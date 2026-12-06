@@ -242,6 +242,8 @@ static worker_mode_t take_mode(void) {
   return mode;
 }
 bool xiaozhi_stopped(void) { return !atomic_load(&running); }
+bool xiaozhi_wifi_online(void) { return xz_wifi_online(); }
+int xiaozhi_wifi_rssi(void) { return xz_wifi_rssi(); }
 bool xz_portal_accept_input(void) {
   return !atomic_load(&cancel) && (!config.portal_activity || config.portal_activity());
 }

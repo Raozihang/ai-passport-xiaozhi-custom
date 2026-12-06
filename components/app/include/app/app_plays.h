@@ -23,6 +23,9 @@ typedef struct {
     void (*exit)(void *user);
     // Called under LVGL after the voice screen exists, before networking starts.
     void (*voice_opened)(void *user);
+    // Called under LVGL after the companion home screen exists at boot. Closes
+    // the startup overlay and arms the first visible frame.
+    void (*home_opened)(void *user);
     // Dedicated XiaoZhi firmware keeps completed diagnostics on its own page.
     bool voice_home;
     // Explicit user recovery from a non-recoverable device error, outside LVGL.
@@ -36,6 +39,10 @@ typedef struct {
 
 bool app_plays_init(const app_plays_config_t *config);
 bool app_plays_open(int best); // LVGL context/lock required; does no IO.
+// Companion-edition boot: build and load the new home screen, keep the worker
+// as the input/event owner. LVGL context/lock required; does no IO.
+bool app_plays_open_home(int best);
+bool app_plays_home_active(void);
 bool app_plays_open_xiaozhi(int best); // Same lock contract; queues normal startup.
 bool app_plays_active(void);
 bool app_plays_clicker_active(void);

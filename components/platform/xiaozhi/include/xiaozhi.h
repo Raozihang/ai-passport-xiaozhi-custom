@@ -61,6 +61,9 @@ void xiaozhi_service(void);
 void xiaozhi_stop(void); /* nonblocking cancellation, safe under LVGL lock */
 bool xiaozhi_stopped(
     void); /* true only after all network/audio resources released */
+// Read-only Wi-Fi link probe used by the companion home status bar.
+bool xiaozhi_wifi_online(void);
+int xiaozhi_wifi_rssi(void);
 void xiaozhi_talk(void); /* End audio and park on the online portrait. */
 void xiaozhi_radio_step(int direction);
 void xiaozhi_welcome_shown(void);

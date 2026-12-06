@@ -17,6 +17,7 @@ add_executable(render_ui render_ui.c
     "${PRESENTATION}/src/ui_licenses.c" "${PRESENTATION}/src/font_notices.c"
     "${PRESENTATION}/src/ui_game.c" "${PRESENTATION}/src/bobo_art.c" "${SERVICES}/src/dodge.c"
     "${PRESENTATION}/src/ui_plays.c" "${SERVICES}/src/answer_content.c"
+    "${PRESENTATION}/src/ui_skin.c" "${PRESENTATION}/src/ui_home.c"
     "${PASSPORT_FONT_DIR}/ui_font_body.c" "${PASSPORT_FONT_DIR}/ui_font_title.c"
     "${PASSPORT_FONT_DIR}/ui_font_answer.c" "${PRESENTATION}/src/lv_font_cn_16.c"
     "${PRESENTATION}/src/lv_font_cn_24.c")
@@ -50,6 +51,33 @@ add_executable(test_plays_navigation test_plays_navigation.c
 target_include_directories(test_plays_navigation PRIVATE "${PRESENTATION}/include" "${SERVICES}/include"
     "${REPO}/components/core/ports/include")
 target_link_libraries(test_plays_navigation PRIVATE lvgl m)
+
+# Companion home + application grid: production sources, every key path, both
+# internal info pages and the outer action contract used by the app worker.
+add_executable(test_home_ui test_home_ui.c
+    "${PRESENTATION}/src/ui_theme.c" "${PRESENTATION}/src/ui_skin.c" "${PRESENTATION}/src/ui_home.c"
+    "${PRESENTATION}/src/passport_font_blocks.c" "${PRESENTATION}/vendor/puff/puff.c"
+    "${PASSPORT_FONT_DIR}/ui_font_body.c" "${PASSPORT_FONT_DIR}/ui_font_title.c"
+    "${PASSPORT_FONT_DIR}/ui_font_caption.c" "${PASSPORT_FONT_DIR}/ui_font_answer.c"
+    "${PRESENTATION}/src/lv_font_cn_16.c" "${PRESENTATION}/src/lv_font_cn_24.c")
+target_include_directories(test_home_ui PRIVATE "${PRESENTATION}/include" "${SERVICES}/include"
+    "${REPO}/components/core/ports/include")
+target_compile_options(test_home_ui PRIVATE -UNDEBUG)
+target_link_libraries(test_home_ui PRIVATE lvgl m ZLIB::ZLIB)
+add_test(NAME home_ui COMMAND test_home_ui)
+set_tests_properties(home_ui PROPERTIES TIMEOUT 20)
+
+# Offscreen PNG source frames for the new home (PPM; converted outside).
+add_executable(render_home render_home.c
+    "${PRESENTATION}/src/ui_theme.c" "${PRESENTATION}/src/ui_skin.c" "${PRESENTATION}/src/ui_home.c"
+    "${PRESENTATION}/src/passport_font_blocks.c" "${PRESENTATION}/vendor/puff/puff.c"
+    "${PASSPORT_FONT_DIR}/ui_font_body.c" "${PASSPORT_FONT_DIR}/ui_font_title.c"
+    "${PASSPORT_FONT_DIR}/ui_font_caption.c" "${PASSPORT_FONT_DIR}/ui_font_answer.c"
+    "${PRESENTATION}/src/lv_font_cn_16.c" "${PRESENTATION}/src/lv_font_cn_24.c")
+target_include_directories(render_home PRIVATE "${PRESENTATION}/include" "${SERVICES}/include"
+    "${REPO}/components/core/ports/include")
+target_compile_options(render_home PRIVATE -UNDEBUG)
+target_link_libraries(render_home PRIVATE lvgl m ZLIB::ZLIB)
 # Legacy pet UI source remains archived; it is not part of the current firmware suite.
 add_executable(test_game_ui test_game_ui.c
     "${PRESENTATION}/src/ui_theme.c" "${PRESENTATION}/src/ui_game.c" "${PRESENTATION}/src/bobo_art.c"

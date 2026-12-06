@@ -19,7 +19,7 @@ idf_component_register(
     SRCS "src/ui_voice_base.c" "src/ui_album.c" "src/ui_game.c" "src/ui_reward.c"
          "src/ui_factory.c" "src/ui_selftest.c" "src/ui_button_guide.c"
          "src/ui_theme.c" "src/ui_official.c" "src/ui_boot.c" "src/ui_xiaozhi.c" "src/ui_plays.c" "src/bobo_art.c"
-         "src/ui_card.c" "src/ui_vocab.c"
+         "src/ui_card.c" "src/ui_vocab.c" "src/ui_skin.c" "src/ui_home.c"
          "src/ui_font_body.c" "src/ui_font_title.c" "src/ui_font_answer.c"
          "src/ui_font_caption.c" "src/ui_font_book.c" "src/ui_font_ipa.c"
          "src/ui_licenses.c" "src/font_notices.c"
