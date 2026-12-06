@@ -110,6 +110,45 @@ int main(int argc, char **argv) {
     settle(220);
     screenshot("app-grid");
 
+    // City radio list page (built-in presets supplied by the app).
+    static const char *const radio_names[] = {
+        "北京新闻广播", "北京音乐广播", "北京交通广播", "深圳先锋898", "深圳飞扬971",
+        "深圳交通广播", "中国之声", "怀旧音乐广播", "第一财经广播"};
+    ui_home_radio_open(radio_names, 9);
+    settle(220);
+    screenshot("radio-list");
+    for (unsigned i = 0; i < 7; i++) ui_home_media_key(UI_PLAY_DOWN, NULL);
+    settle(220);
+    screenshot("radio-list-page2");
+
+    // My music list page: loading, ready, empty and both failure states.
+    static const char *const music_titles[] = {
+        "夜空中最亮的星", "晴天", "海阔天空", "小幸运", "起风了",
+        "平凡之路", "稻香", "十年", "后来", "消愁"};
+    ui_home_show_grid();
+    ui_home_music_open();
+    ui_home_music_update(MEDIA_STATE_LOADING, NULL, 0);
+    settle(220);
+    screenshot("music-loading");
+    ui_home_music_update(MEDIA_STATE_READY, music_titles, 10);
+    settle(220);
+    screenshot("music-list");
+    ui_home_media_key(UI_PLAY_DOWN, NULL);
+    ui_home_media_key(UI_PLAY_DOWN, NULL);
+    settle(200);
+    screenshot("music-list-selected");
+    ui_home_music_update(MEDIA_STATE_EMPTY, NULL, 0);
+    settle(200);
+    screenshot("music-empty");
+    ui_home_music_update(MEDIA_STATE_NET_ERROR, NULL, 0);
+    settle(200);
+    screenshot("music-net-error");
+    ui_home_music_update(MEDIA_STATE_HTTP_ERROR, NULL, 0);
+    settle(200);
+    screenshot("music-http-error");
+    ui_home_media_close();
+    ui_home_show_grid();
+
     grid_select(6); /* settings tile focused */
     settle(220);
     screenshot("app-grid-settings-focus");

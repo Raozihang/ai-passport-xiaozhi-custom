@@ -29,6 +29,7 @@ play_test(clicker_gate "${SERVICES}/src/clicker_gate.c" "${SERVICES}/src/clicker
 play_test(dodge "${SERVICES}/src/dodge.c")
 play_test(games "${SERVICES}/src/snake.c" "${SERVICES}/src/game2048.c")
 play_test(play_runtime "${SERVICES}/src/play_runtime.c")
+play_test(media_list "${SERVICES}/src/media_list.c")
 play_test(vocab_wire "${SERVICES}/src/vocab_wire.c")
 play_test(vocab_cache "${SERVICES}/src/vocab_cache.c" "${SERVICES}/src/vocab_wire.c")
 # The test also asserts the session caps declared in xz_vocab.h.

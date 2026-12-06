@@ -874,8 +874,11 @@ ui_xz_action_t ui_xiaozhi_key(ui_play_key_t key, unsigned *avatar) {
     return UI_XZ_NONE;
   }
   if (X.page == CHAT && X.view.phase == XZ_RADIO) {
+    // 播放中：上/下切台（含我的音乐列表），确定停止回到待机，长按确定退出。
     if (key == UI_PLAY_UP) return UI_XZ_RADIO_NEXT;
-    if (key == UI_PLAY_DOWN || key == UI_PLAY_OK) return UI_XZ_TALK;
+    if (key == UI_PLAY_DOWN) return UI_XZ_RADIO_PREV;
+    if (key == UI_PLAY_OK) return UI_XZ_TALK;
+    if (key == UI_PLAY_BACK) return UI_XZ_EXIT;
     return UI_XZ_NONE;
   }
   unsigned count = X.page == MENU ? MENU_COUNT : chat_control_count(X.view.phase);

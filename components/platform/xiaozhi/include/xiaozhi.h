@@ -66,6 +66,15 @@ bool xiaozhi_wifi_online(void);
 int xiaozhi_wifi_rssi(void);
 void xiaozhi_talk(void); /* End audio and park on the online portrait. */
 void xiaozhi_radio_step(int direction);
+/* UI-started listening. The request survives the launch handshake: the next
+ * voice session skips the cloud call and plays the requested built-in station
+ * or cached music track through the existing radio path. */
+bool xiaozhi_radio_request(unsigned preset);
+bool xiaozhi_music_request(unsigned track);
+void xiaozhi_media_cancel(void); /* drop a request that never reached playback */
+// Built-in radio catalog used by the city-radio page (UI order == preset index).
+unsigned xz_radio_preset_count(void);
+const char *const *xz_radio_preset_names(void);
 void xiaozhi_welcome_shown(void);
 void xiaozhi_begin_setup(void);
 bool xiaozhi_output_active(void);

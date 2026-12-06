@@ -25,6 +25,7 @@
 #include "xz_quiet.h"
 #include "xz_prompt.h"
 #include "xz_protocol.h"
+#include "xz_music.h"
 #include <errno.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -56,6 +57,31 @@ bool xiaozhi_test_service(unsigned kind) {
 }
 #endif
 void xiaozhi_radio_step(int direction) { atomic_store(&radio_step, direction < 0 ? -1 : 1); }
+/* UI-started playback. The plays worker stores a small request; the voice
+ * worker consumes it once Wi-Fi and the codec arena are ready and then takes
+ * the normal SESSION_RADIO path, so decoding/streaming stay untouched. */
+enum { MEDIA_NONE = 0, MEDIA_RADIO = 1, MEDIA_MUSIC = 2 };
+static atomic_int media_request;
+static int media_kind;         // worker-owned, valid while the radio path runs
+static unsigned media_index;
+bool xiaozhi_radio_request(unsigned preset) {
+  if (preset >= xz_radio_preset_count() || preset > 0xff) return false;
+  atomic_store(&media_request, (MEDIA_RADIO << 8) | (int)preset);
+  return true;
+}
+bool xiaozhi_music_request(unsigned track) {
+  if (track > 0xff || track >= xz_music_count()) return false;
+  atomic_store(&media_request, (MEDIA_MUSIC << 8) | (int)track);
+  return true;
+}
+void xiaozhi_media_cancel(void) { atomic_store(&media_request, 0); }
+static bool take_media_request(void) {
+  int request = atomic_exchange(&media_request, 0);
+  if (!request) return false;
+  media_kind = request >> 8;
+  media_index = (unsigned)(request & 0xff);
+  return true;
+}
 bool xz_online_cancelled(void) {
   return atomic_load(&cancel) || atomic_load(&requested_end) || atomic_load(&radio_step);
 }
@@ -1037,6 +1063,12 @@ static session_end_t run_session(bool *wifi_up, xz_quiet_t *quiet, unsigned *mis
   if (atomic_load(&cancel))
     goto finish;
   working.wifi_saved = true; // xz_wifi_open succeeds only after durable profile save.
+  // A page-requested station/track needs no cloud session: Wi-Fi and the codec
+  // arena are ready, so report the same SESSION_RADIO outcome the AI tool uses.
+  if (take_media_request()) {
+    outcome = SESSION_RADIO;
+    goto finish;
+  }
   working.stage = XZ_STAGE_CLOUD;
   cloud = xz_cloud_cache_load();
   bool cloud_cached = cloud != NULL;
@@ -1592,6 +1624,58 @@ static void wait_for_talk(const char *text) {
     status(XZ_WAKING, "正在开始对话");
   }
 }
+// Streams one station/track through the existing radio player. The caller
+// decides whether the end was a natural end or an input cancellation.
+static bool stream_station(const xz_station_t *station) {
+  if (!station) return false;
+  status(XZ_RADIO, station->name);
+  return xz_radio_stream(&config, station);
+}
+// AI-selected stations keep the original list/step semantics.
+static void play_stations(const char **idle_text) {
+  int step = 0;
+  do {
+    const xz_station_t *station = xz_radio_select(step);
+    if (!station) break;
+    bool streamed = stream_station(station);
+    if (atomic_load(&cancel) || atomic_load(&requested_end)) return;
+    step = atomic_exchange(&radio_step, 0);
+    if (!step) *idle_text = streamed ? "电台已结束，按对话继续" : "电台暂时无法播放，按对话重选";
+  } while (step);
+}
+// The city-radio page picked a built-in preset directly. Up/down keeps using
+// the same preset-ordered catalog through xz_radio_select().
+static void play_radio_preset(unsigned preset, const char **idle_text) {
+  const xz_station_t *station = xz_radio_force(preset);
+  int step = 0;
+  do {
+    if (!station) break;
+    bool streamed = stream_station(station);
+    if (atomic_load(&cancel) || atomic_load(&requested_end)) return;
+    step = atomic_exchange(&radio_step, 0);
+    if (step) station = xz_radio_select(step);
+    else *idle_text = streamed ? "电台已结束，按对话继续" : "电台暂时无法播放，按对话重选";
+  } while (step);
+}
+// The music page picked a cached server track. Up/down wraps inside the
+// playlist; the tracks stay valid until the music context is left.
+static void play_music(unsigned track, const char **idle_text) {
+  unsigned count = xz_music_count();
+  int step = 0;
+  do {
+    const xz_station_t *station = xz_music_station(track);
+    if (!station) break;
+    bool streamed = stream_station(station);
+    if (atomic_load(&cancel) || atomic_load(&requested_end)) return;
+    step = atomic_exchange(&radio_step, 0);
+    if (!step) {
+      *idle_text = streamed ? "音乐已结束，按对话继续" : "音乐暂时无法播放，按对话返回";
+      break;
+    }
+    if (count)
+      track = (unsigned)(((int)track + (step < 0 ? -1 : 1) + (int)count) % (int)count);
+  } while (count);
+}
 static void run_voice(bool *wifi_up, bool *codecs_checked, bool *parked) {
   xz_theme_boot();
   if (*parked) wait_for_talk("按对话开始聊天");
@@ -1614,16 +1698,11 @@ static void run_voice(bool *wifi_up, bool *codecs_checked, bool *parked) {
     if (reason == SESSION_RADIO) {
       xz_radio_unqueue();
       atomic_store(&radio_step,0);
-      int step=0;
-      do {
-        const xz_station_t *station=xz_radio_select(step);
-        if (!station) break;
-        status(XZ_RADIO,station->name);
-        bool streamed=xz_radio_stream(&config,station);
-        if (atomic_load(&cancel) || atomic_load(&requested_end)) break;
-        step=atomic_exchange(&radio_step,0);
-        if (!step) idle_text=streamed?"电台已结束，按对话继续":"电台暂时无法播放，按对话重选";
-      } while (step);
+      int kind = media_kind;
+      media_kind = MEDIA_NONE;
+      if (kind == MEDIA_MUSIC) play_music(media_index, &idle_text);
+      else if (kind == MEDIA_RADIO) play_radio_preset(media_index, &idle_text);
+      else play_stations(&idle_text);
       atomic_store(&requested_end,false);
       atomic_store(&radio_step,0);
       codec_arena_metric(8);
@@ -1659,6 +1738,10 @@ static void run_voice(bool *wifi_up, bool *codecs_checked, bool *parked) {
   }
   *parked = working.phase == XZ_STANDBY;
   xz_codec_memory_end();
+  // A request that never reached playback (aborted connect) must not leak into
+  // the next voice start.
+  atomic_store(&media_request, 0);
+  media_kind = MEDIA_NONE;
   xz_radio_forget();
   xz_weather_release_task_cache();
 }

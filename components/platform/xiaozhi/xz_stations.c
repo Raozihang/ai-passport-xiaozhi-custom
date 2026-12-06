@@ -241,6 +241,34 @@ static bool describe(char *reply, size_t cap) {
 }
 bool xz_radio_queued(void) { return queued; }
 void xz_radio_unqueue(void) { queued = false; }
+unsigned xz_radio_preset_count(void) { return PRESETS; }
+const char *const *xz_radio_preset_names(void) {
+  static const char *names[PRESETS];
+  static bool ready;
+  if (!ready) {
+    for (unsigned i = 0; i < PRESETS; i++)
+      names[i] = presets[i].name;
+    ready = true;
+  }
+  return names;
+}
+/* The city-radio page starts playback without an AI tool call: make the empty
+ * catalog current (preset order) and select the requested preset. */
+const xz_station_t *xz_radio_force(unsigned preset) {
+  if (preset >= PRESETS)
+    return NULL;
+  if (count != PRESETS || page_at || strcmp(filter, "")) {
+    reset_list();
+    filter[0] = 0;
+    for (unsigned i = 0; i < PRESETS; i++)
+      matches[count++] = i;
+  }
+  if (active != preset) {
+    active = preset;
+    return xz_radio_select(0);
+  }
+  return xz_radio_select(0);
+}
 void xz_radio_forget(void) {
   reset_list();
   filter[0] = 0;

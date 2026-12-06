@@ -267,6 +267,59 @@ ui_home_action_t ui_home_key(ui_play_key_t key) {
 void ui_home_set_network(bool online) { (void)online; }
 void ui_home_set_battery(int percent, int level) { (void)percent; (void)level; }
 void ui_home_close(void) { fake_home_active = false; }
+// Media list pages: covered natively in test_home_ui; here only the worker's
+// open/route/release contract and the platform request hand-off matter.
+static bool fake_media_active, fake_music_active;
+static unsigned media_opens_radio, media_opens_music, media_retries, media_closes, media_grid_shows;
+static unsigned music_loads, music_releases, radio_requests, music_requests, requested_index;
+static const char *const fake_radio_names[] = {"电台一", "电台二"};
+static const char *const fake_music_titles[] = {"歌一", "歌二"};
+static media_state_t fake_music_state = MEDIA_STATE_READY;
+static unsigned music_update_count;
+static ui_home_action_t next_media_action;
+static unsigned media_last_index;
+bool ui_home_media_active(void) { assert(lock_depth()); return fake_media_active; }
+bool ui_home_music_active(void) { return fake_music_active; }
+ui_home_action_t ui_home_media_key(ui_play_key_t key, unsigned *index) {
+    assert(lock_depth());
+    (void)key;
+    if (index) *index = media_last_index;
+    ui_home_action_t action = next_media_action;
+    next_media_action = UI_HOME_NONE;
+    return action;
+}
+void ui_home_radio_open(const char *const *names, unsigned count) {
+    assert(lock_depth() && names && count);
+    ++media_opens_radio;
+    fake_media_active = true;
+    fake_music_active = false;
+}
+void ui_home_music_open(void) {
+    assert(lock_depth());
+    ++media_opens_music;
+    fake_media_active = true;
+    fake_music_active = true;
+}
+void ui_home_music_update(media_state_t state, const char *const *titles, unsigned count) {
+    (void)state; (void)titles; (void)count;
+    ++music_update_count;
+}
+void ui_home_media_close(void) {
+    assert(lock_depth());
+    ++media_closes;
+    fake_media_active = fake_music_active = false;
+}
+void ui_home_show_grid(void) { assert(lock_depth()); ++media_grid_shows; fake_home_active = true; }
+unsigned xz_radio_preset_count(void) { return 2; }
+const char *const *xz_radio_preset_names(void) { return fake_radio_names; }
+bool xiaozhi_radio_request(unsigned preset) { ++radio_requests; requested_index = preset; return true; }
+bool xiaozhi_music_request(unsigned track) { ++music_requests; requested_index = track; return true; }
+void xiaozhi_media_cancel(void) { requested_index = 0; }
+void xz_music_load(void) { ++music_loads; }
+void xz_music_release(void) { ++music_releases; }
+media_state_t xz_music_state(void) { return fake_music_state; }
+unsigned xz_music_count(void) { return fake_music_state == MEDIA_STATE_READY ? 2 : 0; }
+const char *const *xz_music_titles(void) { return fake_music_titles; }
 bool xiaozhi_wifi_online(void) { return false; }
 int xiaozhi_wifi_rssi(void) { return -70; }
 void ui_game_set_best(int best) { (void)best; }
@@ -362,6 +415,13 @@ static void reset_app(void) {
     next_home_action = UI_HOME_NONE;
     fake_home_active = false;
     home_opens = home_shows = 0;
+    fake_media_active = fake_music_active = false;
+    media_opens_radio = media_opens_music = media_retries = media_closes = media_grid_shows = 0;
+    music_loads = music_releases = radio_requests = music_requests = requested_index = 0;
+    music_update_count = media_last_index = 0;
+    fake_music_state = MEDIA_STATE_READY;
+    next_media_action = UI_HOME_NONE;
+    media_return_grid = false;
     pending_scores = (play_scores_t){0};
     fake_ms = 1000; empty_steps = lvgl_depth = 0;
     random_calls = acquire_calls = release_calls = read_calls = 0;
@@ -1180,6 +1240,64 @@ static void welcome_bottom_key(void) {
     assert(!app_plays_prepare_sleep());steps(1);fake_xz_running=false;steps(1);app_plays_cancel_sleep();pump();
     assert(fake_xz_running&&!forced_setup);
 }
+static void home_media_pages(void) {
+    // Companion home in two-page mode, without going through the boot entry
+    // (that path is exercised by the native home test through ui_home_open).
+    reset_app();
+    atomic_store(&active, PLAY_CLOSED);
+    home_available = true;
+    play_origin = PLAY_HOME;
+    fake_home_active = true;
+    atomic_store(&active, PLAY_HOME);
+
+    // Grid "city radio": the worker hands the built-in catalog to the page.
+    next_home_action = UI_HOME_RADIO;
+    key(fake_ms + 10, 2, HAL_BTN_PRESS);
+    key(fake_ms + 20, 2, HAL_BTN_RELEASE);
+    assert(media_opens_radio == 1 && media_opens_music == 0);
+    assert(fake_media_active && !fake_music_active);
+
+    // OK on a station queues the platform request and starts one voice worker
+    // through the normal, generation-checked launch path.
+    media_last_index = 3;
+    next_media_action = UI_HOME_MEDIA_PLAY_RADIO;
+    key(fake_ms + 30, 2, HAL_BTN_PRESS);
+    key(fake_ms + 40, 2, HAL_BTN_RELEASE);
+    pump();
+    pump();
+    assert(radio_requests == 1 && requested_index == 3 && music_requests == 0);
+    assert(media_closes == 1 && !fake_media_active);
+    assert(atomic_load(&active) == UI_PLAY_XIAOZHI && fake_xz_running);
+
+    // Long confirm while the station plays exits voice; because the request
+    // came from a media page the worker lands on the app grid, not the heart.
+    next_xz_action = UI_XZ_EXIT;
+    key(fake_ms + 100, 2, HAL_BTN_PRESS);
+    key(fake_ms + 400, 2, HAL_BTN_LONG);
+    assert(xz_leaving);
+    fake_xz_running = false;
+    pump();
+    assert(atomic_load(&active) == PLAY_HOME && media_grid_shows == 1 && home_shows == 0);
+
+    // Grid "my music": the page opens and exactly one fetch is started.
+    next_home_action = UI_HOME_MUSIC;
+    key(fake_ms + 10, 2, HAL_BTN_PRESS);
+    key(fake_ms + 20, 2, HAL_BTN_RELEASE);
+    assert(media_opens_music == 1 && music_loads == 1);
+    assert(fake_media_active && fake_music_active);
+
+    // The worker publishes the playlist state to the visible page.
+    pump();
+    assert(music_update_count > 0);
+
+    // Long confirm leaves the list and releases the cached playlist.
+    unsigned releases = music_releases;
+    next_media_action = UI_HOME_MEDIA_EXIT;
+    key(fake_ms + 100, 2, HAL_BTN_PRESS);
+    key(fake_ms + 400, 2, HAL_BTN_LONG);
+    assert(media_closes == 2 && media_grid_shows == 2 && music_releases == releases + 1);
+    assert(!fake_media_active && atomic_load(&active) == PLAY_HOME);
+}
 int main(int argc, char **argv) {
     if (argc == 1) input_regressions();
     const struct { const char *name; void (*run)(void); } tests[] = {
@@ -1211,6 +1329,7 @@ int main(int argc, char **argv) {
         {"connect_menu_qr_flow", connect_menu_qr_flow},
         {"answer_audio_and_acquire_generation", answer_audio_and_acquire_generation},
         {"mini_game_routing", mini_game_routing},
+        {"home_media_pages", home_media_pages},
     };
     for (unsigned i = 0; i < sizeof(tests) / sizeof(tests[0]); ++i) {
         if (argc > 1 && strcmp(argv[1], tests[i].name)) continue;
