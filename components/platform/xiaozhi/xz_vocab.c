@@ -529,7 +529,11 @@ static int parse_session(const char *body, uint16_t request_offset, vocab_item_t
             vocab_ascii_copy(dst->w, sizeof dst->w, word);
             if (dst->w[0]) {
                 dst->i = (uint16_t)id;
-                vocab_phonetic_ascii(json_string(item, "p"), dst->p, sizeof dst->p);
+                // Real IPA as served: the page renders it through the 16px
+                // ui_font_ipa fallback face, so keep the UTF-8 bytes intact
+                // instead of transliterating to ASCII.
+                vocab_utf8_copy(dst->p, sizeof dst->p, json_string(item, "p"),
+                                sizeof dst->p - 1);
                 vocab_utf8_copy(dst->t, sizeof dst->t, json_string(item, "t"),
                                 sizeof dst->t - 1);
                 int passes = json_int(item, "pass_count", 0);

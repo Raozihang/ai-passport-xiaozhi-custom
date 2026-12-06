@@ -16,8 +16,9 @@
 //
 // Chinese glyphs come from the existing ui_font_* subsets plus their GB2312
 // fallbacks; the big word uses the Latin-only ui_font_answer (or ui_font_body
-// for words longer than one line), and the IPA string has already been
-// transcribed to ASCII by the wire layer because no retained font has IPA.
+// for words longer than one line). The phonetic line keeps the server's real
+// IPA: its label uses a writable copy of ui_font_body whose fallback chain adds
+// the runtime-only 16px ui_font_ipa subset (/ˈsɪstəm/ instead of "sistem").
 #include "presentation/ui_vocab.h"
 #include "presentation/ui_theme.h"
 #include "presentation/ui_xiaozhi_theme.h"
@@ -43,6 +44,11 @@ enum {
 #define VOCAB_WORD_FONT_MAX 12           // longer words use ui_font_body, not the 24px face
 #define VOCAB_REPEAT_FLAG 0x8000u        // queue entry: a re-inserted occurrence
 #define VOCAB_PASS_TARGET 3              // recognitions the server needs per word
+
+// Writable body-face copy for the phonetic label only: LVGL searches the primary
+// font first and follows .fallback per code point, so the IPA glyphs come from
+// the runtime-only ui_font_ipa subset while line metrics stay ui_font_body's.
+static lv_font_t s_phonetic_font;
 
 static const char *const HINT_BLIND = "上键 认识 · 下键 不认识";
 static const char *const HINT_REVEAL = "上键 太熟悉了 · 下键 下一个";
@@ -198,7 +204,11 @@ void ui_vocab_open(void) {
                             XZ_UI_MUTED, true);
     S.word = make_label(S.screen, WORD_X, WORD_Y, WORD_W, &ui_font_answer, XZ_UI_INK, true);
     lv_label_set_long_mode(S.word, LV_LABEL_LONG_DOT);
-    S.phonetic = make_label(S.screen, PHONETIC_X, PHONETIC_Y, PHONETIC_W, &ui_font_body,
+    // Only the phonetic line needs the IPA fallback; the rest keep the plain
+    // body face so no other label changes shape.
+    s_phonetic_font = ui_font_body;
+    s_phonetic_font.fallback = &ui_font_ipa;
+    S.phonetic = make_label(S.screen, PHONETIC_X, PHONETIC_Y, PHONETIC_W, &s_phonetic_font,
                             XZ_UI_MUTED, true);
     lv_label_set_long_mode(S.phonetic, LV_LABEL_LONG_DOT);
     S.message = make_label(S.screen, MESSAGE_X, MESSAGE_Y, MESSAGE_W, &ui_font_body, XZ_UI_MUTED,

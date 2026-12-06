@@ -21,7 +21,7 @@ idf_component_register(
          "src/ui_theme.c" "src/ui_official.c" "src/ui_boot.c" "src/ui_xiaozhi.c" "src/ui_plays.c" "src/bobo_art.c"
          "src/ui_card.c" "src/ui_vocab.c"
          "src/ui_font_body.c" "src/ui_font_title.c" "src/ui_font_answer.c"
-         "src/ui_font_caption.c" "src/ui_font_book.c"
+         "src/ui_font_caption.c" "src/ui_font_book.c" "src/ui_font_ipa.c"
          "src/ui_licenses.c" "src/font_notices.c"
          "src/hangul_font.c" "src/passport_font_blocks.c" "vendor/puff/puff.c" "src/pixel_sprite.c" "src/pet_art_pack.c"
          "${companion_dir}/lv_font_cn_16.c" "${companion_dir}/lv_font_cn_24.c" "src/companion_resources.c" ${face_decoder}

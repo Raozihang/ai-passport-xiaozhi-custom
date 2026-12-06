@@ -7,7 +7,9 @@
 // Kept in services so the wire format, UTF-8 handling and the JSON helpers can be
 // unit-tested natively without ESP-IDF or LVGL.
 
-// One word from GET /session. w/p are bounded ASCII, t is UTF-8 Chinese.
+// One word from GET /session. w is bounded ASCII; p is the server's real UTF-8
+// IPA (/ˈsɪstəm/) rendered through the 16px ui_font_ipa fallback face; t is
+// UTF-8 Chinese.
 // The page never displays the "se"/"sz" example sentences, so they are dropped
 // before parsing (see vocab_json_filter_*); on a C3 without PSRAM the transient
 // JSON working set is the largest allocation of the page, so the compact body is
@@ -17,12 +19,15 @@
 // server already considers done for today (passed) is skipped, and pass_count
 // feeds the "已认对 N/3" hint when the word comes back for another showing.
 #define VOCAB_WORD_BYTES    24
-#define VOCAB_PHONETIC_BYTES 40
+// The longest shipped phonetic is 64 UTF-8 bytes (a few multi-pronunciation
+// entries): 48 holds every single-pronunciation entry and truncates the rest on
+// a code-point boundary, while keeping the 25-item page array small.
+#define VOCAB_PHONETIC_BYTES 48
 #define VOCAB_GLOSS_BYTES   96
 typedef struct {
     uint16_t i;                          // server item id, echoed by /grade
     char w[VOCAB_WORD_BYTES];            // word, printable ASCII
-    char p[VOCAB_PHONETIC_BYTES];        // phonetic transliterated to ASCII
+    char p[VOCAB_PHONETIC_BYTES];        // phonetic, real UTF-8 IPA as served
     char t[VOCAB_GLOSS_BYTES];           // Chinese gloss, valid UTF-8
     uint8_t pass_count;                  // today's recognitions of this word (0..3)
     bool passed;                         // this word is done for today
@@ -58,6 +63,8 @@ bool vocab_token_valid(const char *token);
 // glyphs, so a raw /ˈsɪstəm/ would draw missing-glyph boxes. Transliterate the
 // common IPA alphabet to readable ASCII (ˈ -> ', ɪ -> i, ə -> e, ʃ -> sh ...).
 // Unknown non-ASCII code points are dropped rather than shown as boxes.
+// Retained for callers/tests that still want ASCII; the vocabulary page now
+// keeps the real IPA (the 16px ui_font_ipa face supplies the glyphs).
 void vocab_phonetic_ascii(const char *ipa, char *out, size_t cap);
 
 // Copy at most cap-1 bytes without splitting a UTF-8 code point, NUL-terminates.

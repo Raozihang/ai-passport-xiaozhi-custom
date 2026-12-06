@@ -78,6 +78,17 @@ static void check_utf8_copy(void) {
     assert(vocab_utf8_copy(out, sizeof out, "", 10) == 0);
     assert(!strcmp(out, ""));
     assert(vocab_utf8_copy(out, sizeof out, NULL, 10) == 0);
+
+    // The firmware keeps the server's real UTF-8 IPA (no ASCII transliteration);
+    // this is the exact copy xz_vocab.c applies to the "p" field.
+    char ipa[VOCAB_PHONETIC_BYTES];
+    const char *system_ipa = "/ˈsɪstəm/";
+    assert(vocab_utf8_copy(ipa, sizeof ipa, system_ipa, sizeof ipa - 1) == strlen(system_ipa));
+    assert(!strcmp(ipa, system_ipa));
+    // A too-small cap truncates on a code-point boundary, never mid-sequence.
+    char cut[7];
+    assert(vocab_utf8_copy(cut, sizeof cut, "/ˈsɪstəm/", sizeof cut - 1) == 6);
+    assert(!strcmp(cut, "/ˈsɪ"));
 }
 
 static void run_filter(const char *input, char *out, size_t cap, size_t chunk) {
@@ -130,7 +141,7 @@ static void check_json_random_access(void) {
     const char *body =
         "{\"date\":\"2026-12-06\",\"book\":\"cet46\",\"total\":2,\"done\":0,"
         "\"code\":\"ABC123\",\"items\":["
-        "{\"i\":12,\"w\":\"system\",\"p\":\"/'sistem/\",\"t\":\"系统；制度\"},"
+        "{\"i\":12,\"w\":\"system\",\"p\":\"/ˈsɪstəm/\",\"t\":\"系统；制度\"},"
         "{\"i\":13,\"w\":\"get\",\"p\":\"/get/\",\"t\":\"得到\\\"引用\\\"{x}\"}"
         "]}";
     char element[256];
@@ -139,7 +150,7 @@ static void check_json_random_access(void) {
     assert(vocab_json_items_count(body) == 2);
     assert(vocab_json_items_next(&it, element, sizeof element));
     assert(!strcmp(element,
-                   "{\"i\":12,\"w\":\"system\",\"p\":\"/'sistem/\",\"t\":\"系统；制度\"}"));
+                   "{\"i\":12,\"w\":\"system\",\"p\":\"/ˈsɪstəm/\",\"t\":\"系统；制度\"}"));
     assert(vocab_json_items_next(&it, element, sizeof element));
     assert(!strcmp(element, "{\"i\":13,\"w\":\"get\",\"p\":\"/get/\",\"t\":\"得到\\\"引用\\\"{x}\"}"));
     assert(!vocab_json_items_next(&it, element, sizeof element));
@@ -190,7 +201,7 @@ static void check_capacity_page_25(void) {
     for (unsigned i = 0; i < 25; ++i) {
         n += (size_t)snprintf(
             body + n, sizeof body - n,
-            "%s{\"i\":%u,\"w\":\"system\",\"p\":\"/'sistem/\","
+            "%s{\"i\":%u,\"w\":\"system\",\"p\":\"/ˈsɪstəm/\","
             "\"t\":\"系统；制度；体系；方法；组织；装置；网络\","
             "\"se\":\"The system will be ready when the network is available again.\","
             "\"sz\":\"当网络恢复可用时，系统会重新准备就绪并同步学习记录。\"}",
@@ -290,7 +301,7 @@ static void check_filter(void) {
     for (int i = 0; i < 2; ++i) {
         n += (size_t)snprintf(
             body + n, sizeof body - n,
-            "%s{\"i\":%d,\"w\":\"system\",\"p\":\"/'sistem/\",\"t\":\"系统；制度\","
+            "%s{\"i\":%d,\"w\":\"system\",\"p\":\"/ˈsɪstəm/\",\"t\":\"系统；制度\","
             "\"se\":\"The system will be ready when the network is available again.\","
             "\"sz\":\"当网络恢复可用时，系统会重新准备就绪。\"}",
             i ? "," : "", i + 12);

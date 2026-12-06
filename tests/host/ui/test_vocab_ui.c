@@ -7,8 +7,10 @@
 // server-driven progress, need_repeat random re-insertion into the remaining
 // queue (never immediately adjacent, capped per word), the settle/page-end rule
 // that a page with pending repeats is not paged past, skipping already-passed
-// items, the width of the Chinese hint lines in the real font, and leak-free
-// open/close/pixel restore.
+// items, real UTF-8 IPA on the phonetic line (every code point the shipped word
+// list uses must resolve through the body face's IPA fallback chain), the width
+// of the Chinese hint lines in the real font, and leak-free open/close/pixel
+// restore.
 #include "overlay_test_display.h"
 #include "presentation/ui_theme.h"
 #include "presentation/ui_vocab.h"
@@ -16,6 +18,24 @@
 
 static const char *const HINT_BLIND = "上键 认识 · 下键 不认识";
 static const char *const HINT_REVEAL = "上键 太熟悉了 · 下键 下一个";
+
+// Every non-ASCII code point the shipped cet46 word list uses in its "p"
+// (phonetic) field: 22 IPA letters plus the full-width semicolon / left quote /
+// zero-width space that dirty upstream entries carry. The page must render all
+// of them, never a missing-glyph placeholder.
+static const uint32_t PHONETIC_CODEPOINTS[] = {
+    0x00E6, 0x00F0, 0x014B, 0x0251, 0x0254, 0x0259, 0x025A, 0x025B, 0x025C,
+    0x025D, 0x0261, 0x026A, 0x0283, 0x028A, 0x028C, 0x0292, 0x02B3, 0x02C8,
+    0x02CC, 0x02D0, 0x03B5, 0x03B8, 0x200B, 0x2018, 0xFF1B,
+};
+// The subset that only the runtime-only ui_font_ipa face carries: the 22 IPA
+// letters plus the blank zero-width space. U+FF1B/U+2018 are already body glyphs.
+#define IPA_ONLY_CODEPOINTS 23
+
+static void check_glyph(const lv_font_t *font, uint32_t code) {
+    lv_font_glyph_dsc_t dsc;
+    assert(lv_font_get_glyph_dsc(font, &dsc, code, 0));
+}
 
 static unsigned object_count(lv_obj_t *object) {
     unsigned count = 1;
@@ -58,6 +78,7 @@ static void check_inside(lv_obj_t *object) {
 }
 
 // Distinct one-line words; ids 100.. so the fake server ids stay stable.
+// The phonetic is the real server string (UTF-8 IPA), not an ASCII stand-in.
 static vocab_item_t *make_items(unsigned count) {
     vocab_item_t *items = calloc(count ? count : 1, sizeof *items);
     assert(items);
@@ -66,7 +87,7 @@ static vocab_item_t *make_items(unsigned count) {
         items[i].i = (uint16_t)(100 + i);
         if (i < 3) snprintf(items[i].w, sizeof items[i].w, "%s", first[i]);
         else snprintf(items[i].w, sizeof items[i].w, "word%u", i);
-        snprintf(items[i].p, sizeof items[i].p, "/'sistem/");
+        snprintf(items[i].p, sizeof items[i].p, "/ˈsɪstəm/");
         snprintf(items[i].t, sizeof items[i].t, "系统；制度；体系");
     }
     return items;
@@ -135,9 +156,22 @@ static void check_blind_page(lv_obj_t *screen, const char *word) {
     assert(label);
     assert(lv_obj_get_y(label) == 56);
     check_inside(label);
-    lv_obj_t *phonetic = find_label(screen, "/'sistem/");
+    lv_obj_t *phonetic = find_label(screen, "/ˈsɪstəm/");
     assert(phonetic && lv_obj_get_y(phonetic) == 98);
-    assert(lv_obj_get_style_text_font(phonetic, 0) == &ui_font_body);
+    const lv_font_t *font = lv_obj_get_style_text_font(phonetic, 0);
+    // The phonetic label uses a writable body-face copy whose LVGL fallback is
+    // the runtime-only IPA subset. Line metrics stay the body face's, so adding
+    // IPA cannot move any other screen that uses ui_font_body.
+    assert(font != &ui_font_body);
+    assert(font->fallback == &ui_font_ipa);
+    assert(lv_font_get_line_height(font) == lv_font_get_line_height(&ui_font_body));
+    // Every phonetic code point the shipped word list uses resolves through the
+    // real display chain (and the IPA-only ones exist in ui_font_ipa itself);
+    // none may fall through to a missing-glyph placeholder.
+    for (unsigned i = 0; i < sizeof PHONETIC_CODEPOINTS / sizeof PHONETIC_CODEPOINTS[0]; ++i) {
+        check_glyph(font, PHONETIC_CODEPOINTS[i]);
+        if (i < IPA_ONLY_CODEPOINTS) check_glyph(&ui_font_ipa, PHONETIC_CODEPOINTS[i]);
+    }
     check_inside(phonetic);
     lv_obj_t *gloss = find_label_at(screen, 136);
     assert(gloss && lv_obj_has_flag(gloss, LV_OBJ_FLAG_HIDDEN));
@@ -479,7 +513,9 @@ int main(void) {
            "never answers, server-driven done progress and pass_count hint, need_repeat "
            "random re-insertion (earliest/middle/tail), per-word repeat cap, page-end "
            "settle before next page, passed-item skip, pairing/error/done/loading "
-           "states, text-only word updates, pixel-exact restore, 30 open/close cycles, "
-           "pool peak=%lu free=%lu\n", (unsigned long)peak, (unsigned long)warm.free_size);
+           "states, real UTF-8 IPA on the body-face+ui_font_ipa fallback chain "
+           "(25/25 word-list codepoints resolve), text-only word updates, pixel-exact "
+           "restore, 30 open/close cycles, pool peak=%lu free=%lu\n",
+           (unsigned long)peak, (unsigned long)warm.free_size);
     return 0;
 }

@@ -226,6 +226,7 @@ add_executable(test_vocab_ui test_vocab_ui.c
     "${SERVICES}/src/vocab_wire.c"
     "${PASSPORT_FONT_DIR}/ui_font_body.c" "${PASSPORT_FONT_DIR}/ui_font_title.c"
     "${PASSPORT_FONT_DIR}/ui_font_answer.c" "${PASSPORT_FONT_DIR}/ui_font_caption.c"
+    "${PASSPORT_FONT_DIR}/ui_font_ipa.c"
     "${PRESENTATION}/src/lv_font_cn_16.c" "${PRESENTATION}/src/lv_font_cn_24.c"
     "${PRESENTATION}/src/passport_font_blocks.c" "${PRESENTATION}/vendor/puff/puff.c")
 target_include_directories(test_vocab_ui PRIVATE "${PRESENTATION}/include" "${SERVICES}/include")

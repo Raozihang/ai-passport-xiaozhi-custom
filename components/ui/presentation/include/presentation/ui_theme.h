@@ -18,6 +18,8 @@ LV_FONT_DECLARE(ui_font_title);
 LV_FONT_DECLARE(ui_font_answer);
 LV_FONT_DECLARE(ui_font_caption);
 LV_FONT_DECLARE(ui_font_book);
+// Runtime IPA glyphs for the vocabulary phonetic label (never source-derived).
+LV_FONT_DECLARE(ui_font_ipa);
 
 lv_obj_t *ui_theme_screen(void);
 lv_obj_t *ui_theme_text(lv_obj_t *parent, const char *text, int x, int y,

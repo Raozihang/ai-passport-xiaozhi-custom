@@ -13,6 +13,17 @@ FONT = ROOT / "assets/fonts/LXGWWenKai-Medium.ttf"
 OUT = ROOT / "components/ui/presentation/src"
 TOKEN = re.compile(r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"')
 
+# The vocabulary service sends real IPA in the /session "p" field. Those bytes
+# are runtime network data, so the UI string-literal scan can never discover
+# them: enumerate the shipped word list's non-ASCII repertoire here instead
+# (22 IPA letters plus the full-width semicolon / left quote / zero-width space
+# that dirty upstream entries embed). They get their own 16px subset that the
+# vocabulary page attaches as an LVGL fallback of the body face, so the shipped
+# body face (and every other screen's line metrics) stays unchanged; U+200B is a
+# blank zero-advance glyph. Each one is cmap-asserted by
+# tests/host/ui/test_vocab_ui.c, so /ˈsɪstəm/ renders as real IPA, not "sistem".
+PHONETIC_CHARS = "ˈˌːɪəɛæʃʒɑɚɔʌʊɡɝŋθðɜʳε；‘\u200b"
+
 
 def strings(path):
     for match in TOKEN.finditer(path.read_text()):
@@ -39,6 +50,14 @@ def subsets():
             ("ui_font_answer", 24, answer), ("ui_font_book", 32, sorted(set("答案之书")))]
 
 
+def phonetic_subset():
+    # Runtime-only face, never part of the source-derived "ui" subset: the
+    # vocabulary phonetic label points a body-face copy at it via LVGL's
+    # fallback chain. 16px matches the phonetic label absolutely; no other size
+    # carries IPA, which is what keeps the application-size growth bounded.
+    return ("ui_font_ipa", 16, sorted(set(PHONETIC_CHARS)))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
@@ -51,7 +70,8 @@ def main():
                 "license": "SIL OFL 1.1 (font data only)", "notices": "assets/fonts/FONT-LICENSES.txt",
                 "bpp": 4, "compression": "none" if args.uncompressed else "lossless-rle",
                 "source_sha256": hashlib.sha256(FONT.read_bytes()).hexdigest(), "fonts": []}
-    for name, size, chars in subsets():
+    ui_fonts = subsets()
+    for name, size, chars in ui_fonts + [phonetic_subset()]:
         destination = output_dir / (name + ".c")
         if args.check:
             code = destination.read_text()
@@ -67,6 +87,10 @@ def main():
             probe = ImageFont.truetype(str(FONT), size)
             unknown = bytes(probe.getmask(chr(0x10FFFF)))
             for char in chars:
+                # U+200B is intentionally blank: its glyph has zero advance and
+                # no pixels, exactly what the dirty phonetic entries need.
+                if char == "\u200b":
+                    continue
                 if not char.isspace() and bytes(probe.getmask(char)) == unknown:
                     raise SystemExit(f"Source font lacks U+{ord(char):04X}")
             subprocess.run(["npx", "--yes", "lv_font_conv@1.5.3", "--font", str(FONT),
@@ -95,8 +119,15 @@ def main():
                 ' * OFL applies to font data, not the rest of the firmware.\n'
                 ' */\n')
             destination.write_text(attribution + "\n".join(f"/* UI_CMAP U+{ord(c):04X} */" for c in chars) + "\n" + code)
-        manifest["fonts"].append({"name": name, "size": size, "glyphs": len(chars),
-                                  "codepoints": [ord(c) for c in chars]})
+        if name == "ui_font_ipa":
+            manifest["phonetic_font"] = {
+                "name": name, "size": size, "glyphs": len(chars),
+                "codepoints": [ord(c) for c in chars],
+                "note": "runtime IPA fallback for the vocabulary phonetic label; not a source-derived UI subset",
+            }
+        else:
+            manifest["fonts"].append({"name": name, "size": size, "glyphs": len(chars),
+                                      "codepoints": [ord(c) for c in chars]})
         print(f"{name}: {size}px, genuine 4bpp, {len(chars)} codepoints")
     if not args.check:
         manifest_path = output_dir / "ui-fonts.json" if args.output_dir else ROOT / "assets/fonts/ui-fonts.json"

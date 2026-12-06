@@ -23,7 +23,9 @@ reader, then use normal-key previous/next/return controls.
 
 1. `python3 tools/gen_font_notices.py` creates the notice text, provenance JSON
    and Flash C string from the original notices.
-2. `python3 tools/gen_ui_fonts.py` creates native 4bpp 14/16/20/24/32px UI subsets.
+2. `python3 tools/gen_ui_fonts.py` creates native 4bpp 14/16/20/24/32px UI subsets
+   plus the runtime-only 16px `ui_font_ipa` face (the vocabulary page's real-IPA
+   fallback; its 25 code points are the shipped word list's phonetic repertoire).
 3. `python3 tools/gen_cn_font.py` creates compatible rare-character fallbacks,
    deduplicating the fast UI subsets. Both 16px and 20px cover all 6,763 GB2312
    Hanzi, retained name glyphs, punctuation and colloquial additions. Together

@@ -1819,5 +1819,38 @@
         31572
       ]
     }
-  ]
+  ],
+  "phonetic_font": {
+    "name": "ui_font_ipa",
+    "size": 16,
+    "glyphs": 25,
+    "codepoints": [
+      230,
+      240,
+      331,
+      593,
+      596,
+      601,
+      602,
+      603,
+      604,
+      605,
+      609,
+      618,
+      643,
+      650,
+      652,
+      658,
+      691,
+      712,
+      716,
+      720,
+      949,
+      952,
+      8203,
+      8216,
+      65307
+    ],
+    "note": "runtime IPA fallback for the vocabulary phonetic label; not a source-derived UI subset"
+  }
 }
