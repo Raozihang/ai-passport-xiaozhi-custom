@@ -13,7 +13,7 @@ set(EXTRA_COMPONENT_DIRS
 
 # 固件版本(供 release.py 命名与 esp_app_desc 使用)。发版时按需递增。
 # 所有者 OTA 服务按字符串比较版本，后缀 -custom.N 是本仓库的发行标识。
-set(PROJECT_VER "2.1.0-xiaozhi.44-custom.1")
+set(PROJECT_VER "2.1.0-xiaozhi.44-custom.2")
 
 option(PASSPORT_MINIAPP "Build for the FoloToy mini-program Recovery installer" OFF)
 if(PASSPORT_MINIAPP)

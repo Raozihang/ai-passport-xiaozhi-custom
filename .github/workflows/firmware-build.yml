@@ -1,7 +1,11 @@
 name: firmware-build
 
-# 手动触发或推送 v* tag 时编译固件（ESP-IDF 5.5.3 / ESP32-C3）。
-# 注意：这是自定义固件（名片 + 背单词），不是 FoloToy 官方发行包。
+# 推送 v* tag（或手动触发）时：
+#   1. 用 tag 作为固件版本号
+#   2. miniapp 布局构建（app 必须 ≤ 0x2CE000）
+#   3. 合并成 esp-merged-0x0 整包镜像（OTA 安装器要求）
+#   4. 生成 manifest.json（版本/大小/sha256）
+#   5. 发布 GitHub Release；服务器上的同步脚本会自动拉取并发布到 vocab-api
 on:
   workflow_dispatch:
   push:
@@ -32,29 +36,88 @@ jobs:
             || python -m pip install --no-cache-dir pillow
           python -c "import PIL; print('Pillow', PIL.__version__)"
 
-      - name: Build firmware
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          set -e
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER="2.1.0-xiaozhi.44-custom.0"
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          python - "$VER" <<'PY'
+import sys, re, pathlib
+ver = sys.argv[1]
+p = pathlib.Path("CMakeLists.txt")
+t = p.read_text(encoding="utf-8")
+t2 = re.sub(r'set\(PROJECT_VER "[^"]*"\)', f'set(PROJECT_VER "{ver}")', t, count=1)
+assert t2 != t, "PROJECT_VER not found"
+p.write_text(t2, encoding="utf-8")
+print("PROJECT_VER =", ver)
+PY
+
+      - name: Build (miniapp layout)
         shell: bash
         run: |
           set -e
           . "$IDF_PATH/export.sh" >/dev/null
-          idf.py set-target esp32c3
-          idf.py build
+          mkdir -p build
+          idf.py -B build \
+            -D SDKCONFIG="$PWD/build/sdkconfig" \
+            -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.miniapp.defaults" \
+            -DPASSPORT_MINIAPP=ON \
+            build
 
-      - name: Show size
+      - name: Check app fits factory partition
         shell: bash
         run: |
-          . "$IDF_PATH/export.sh" >/dev/null || true
-          idf.py size 2>/dev/null | tail -30 || true
+          set -e
+          SIZE=$(stat -c%s build/trae_card.bin)
+          LIMIT=$((0x2CE000))
+          echo "app=$SIZE limit=$LIMIT"
+          test "$SIZE" -le "$LIMIT"
+
+      - name: Merge full image
+        shell: bash
+        run: |
+          set -e
+          . "$IDF_PATH/export.sh" >/dev/null
+          python -m esptool --chip esp32c3 merge_bin \
+            -o FoloToy-AI-Passport-full.bin \
+            --flash_mode dio --flash_freq 80m --flash_size 8MB \
+            0x0 build/bootloader/bootloader.bin \
+            0x8000 build/partition_table/partition-table.bin \
+            0x10000 build/trae_card.bin \
+            0x2de000 build/petart.bin \
+            0x3bb000 build/companion/companion.bin \
+            0x54d000 build/imgava.bin
+          ls -l FoloToy-AI-Passport-full.bin
+
+      - name: Write manifest
+        shell: bash
+        run: |
+          set -e
+          VER="${{ steps.ver.outputs.version }}"
+          SIZE=$(stat -c%s FoloToy-AI-Passport-full.bin)
+          SHA=$(sha256sum FoloToy-AI-Passport-full.bin | awk '{print $1}')
+          python - "$VER" "$SIZE" "$SHA" <<'PY'
+import json, sys
+ver, size, sha = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+manifest = {"version": ver, "size": size, "sha256": sha}
+open("manifest.json", "w", encoding="utf-8").write(json.dumps(manifest, ensure_ascii=False, indent=2))
+print(json.dumps(manifest, ensure_ascii=False))
+PY
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: firmware-bin
+          name: firmware-${{ steps.ver.outputs.version }}
           path: |
+            FoloToy-AI-Passport-full.bin
+            manifest.json
             build/trae_card.bin
-            build/bootloader/bootloader.bin
-            build/partition_table/partition-table.bin
-            build/flasher_args.json
           if-no-files-found: error
 
       - name: Publish GitHub Release
@@ -62,7 +125,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            build/trae_card.bin
-            build/bootloader/bootloader.bin
-            build/partition_table/partition-table.bin
+            FoloToy-AI-Passport-full.bin
+            manifest.json
           generate_release_notes: true
+          body: |
+            自定义固件 ${{ steps.ver.outputs.version }}（AI Passport 名片 + 背单词 + OTA）。
+
+            服务器会自动拉取本 Release 并发布，设备在「检查更新」中可见。
