@@ -61,15 +61,8 @@ static void screenshot(const char *name) {
 }
 
 static void grid_select(unsigned target) {
-    for (unsigned guard = 0; guard < 40 && ui_home_selection() != target; ++guard) {
-        unsigned cur = ui_home_selection(), row = cur / 4, col = cur % 4;
-        unsigned trow = target / 4, tcol = target % 4;
-        if (row != trow) {
-            if (trow == 2 && col > 1) ui_home_key(UI_PLAY_UP_DOUBLE);
-            else ui_home_key(UI_PLAY_DOWN);
-        } else if (col != tcol) ui_home_key(UI_PLAY_DOWN_DOUBLE);
-        else break;
-    }
+    for (unsigned guard = 0; guard < 40 && ui_home_selection() != target; ++guard)
+        ui_home_key(ui_home_selection() < target ? UI_PLAY_DOWN : UI_PLAY_UP);
     assert(ui_home_selection() == target);
     pump();
 }
@@ -149,11 +142,11 @@ int main(int argc, char **argv) {
     ui_home_media_close();
     ui_home_show_grid();
 
-    grid_select(10); /* toolbox tile focused (11th grid entry) */
+    grid_select(9); /* toolbox tile focused (10th/linear-last grid entry) */
     settle(220);
     screenshot("app-grid-tools-focus");
 
-    grid_select(6); /* settings tile focused */
+    grid_select(5); /* settings tile focused */
     settle(220);
     screenshot("app-grid-settings-focus");
     ui_home_key(UI_PLAY_OK);

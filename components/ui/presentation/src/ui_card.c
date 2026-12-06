@@ -15,15 +15,15 @@
 #include "lvgl.h"
 #include "ui_card_assets.inc"
 
-#define CARD_TOP    0x0B1020    // 网页 --bg
-#define CARD_BOTTOM 0x141A34    // 网页 --bg-2
-#define CARD_INK    0xFFFFFF    // 姓名：网页 h1 纯白
-#define CARD_MUTED  0xC3CBE6    // 学校/专业：网页 bio 提亮
-#define CARD_FOOT   0x8891B0    // 底部提示：网页 foot 提亮
+#define CARD_TOP    0xFFF6EA    // 网页 --bg
+#define CARD_BOTTOM 0xF9E3EC    // 网页 --bg-2
+#define CARD_INK    0x4B4A66    // 姓名：网页 h1 纯白
+#define CARD_MUTED  0x6E6C8A    // 学校/专业：网页 bio 提亮
+#define CARD_FOOT   0x9A98B3    // 底部提示：网页 foot 提亮
 // 环境光改用两条整屏宽的竖向渐变带（不透明、无模糊，接缝处颜色相同）：
 // 顶部紫光 = 网页 --accent 18% 叠加在 --bg 上；底部青光 = 青色 15% 叠加在 --bg-2 上。
-#define CARD_GLOW_TOP    0x1F1E48
-#define CARD_GLOW_BOTTOM 0x163645
+#define CARD_GLOW_TOP    0xFBE0E7
+#define CARD_GLOW_BOTTOM 0xE4D8F7
 
 // 240x320 布局（全部水平居中，56px 头像后整体上移保持居中）：
 // 头像 56x56 @ (92,8)，姓名 y=67，学校 y=91，专业 y=107，
@@ -120,7 +120,7 @@ static void build(void) {
   lv_obj_set_style_radius(ring, LV_RADIUS_CIRCLE, 0);
   lv_obj_set_style_bg_opa(ring, LV_OPA_TRANSP, 0);
   lv_obj_set_style_border_width(ring, 2, 0);
-  lv_obj_set_style_border_color(ring, lv_color_hex(0xFFFFFF), 0);
+  lv_obj_set_style_border_color(ring, lv_color_hex(0xE88AA2), 0);
   lv_obj_set_style_border_opa(ring, RING_OPA, 0);
   lv_obj_remove_flag(ring, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
 
@@ -141,7 +141,7 @@ static void build(void) {
   lv_obj_set_style_bg_opa(panel, PANEL_OPA, 0);
   lv_obj_set_style_border_width(panel, 1, 0);
   lv_obj_set_style_border_side(panel, LV_BORDER_SIDE_TOP, 0);
-  lv_obj_set_style_border_color(panel, lv_color_hex(0xFFFFFF), 0);
+  lv_obj_set_style_border_color(panel, lv_color_hex(0xF2D9E2), 0);
   lv_obj_set_style_border_opa(panel, 56, 0);   // 顶部高光 ≈ 白色 22%
   lv_obj_remove_flag(panel, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
 

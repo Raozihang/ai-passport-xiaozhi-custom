@@ -191,6 +191,20 @@ int main(int argc, char **argv) {
         ui_xiaozhi_update(&v,NULL);screenshot("radio-return");
         ui_xiaozhi_close();return 0;
     }
+    if(getenv("XIAOZHI_PREVIEW_ONLY")) {
+        // Home = the XiaoZhi standby page; the three conversation states stay
+        // on the same page and every one keeps the bottom back hint.
+        ui_xiaozhi_set_battery(72,4);
+        ui_xiaozhi_open_home(voice_art(0));
+        screenshot("home-standby");
+        xz_view_t v={.phase=XZ_LISTEN,.revision=2};
+        ui_xiaozhi_update(&v,voice_art(0)); screenshot("home-listening");
+        v.phase=XZ_THINK;v.revision++;ui_xiaozhi_update(&v,voice_art(0)); screenshot("home-thinking");
+        v.phase=XZ_SPEAK;v.output_active=true;strcpy(v.detail,"我在呢，想聊点什么？");
+        v.revision++;ui_xiaozhi_update(&v,voice_art(0)); screenshot("home-speaking");
+        ui_xiaozhi_close();
+        return 0;
+    }
     if(getenv("PLAYS_PREVIEW_ONLY")) {
         ui_plays_open(NULL, NULL, NULL);
         screenshot("plays-menu");

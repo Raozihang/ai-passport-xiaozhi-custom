@@ -71,6 +71,7 @@ void ui_xiaozhi_set_device_settings(unsigned brightness, unsigned sleep_minutes)
   saved_sleep_minutes = sleep_minutes <= 1440 ? sleep_minutes : 5;
 }
 static void render(void);
+static void render_page(void);
 static bool has_binding_code(const xz_view_t *view) {
   return view->phase == XZ_BIND && view->code[0];
 }
@@ -134,13 +135,20 @@ static unsigned chat_control_count(xz_phase_t phase) {
   return phase == XZ_FAREWELL || phase == XZ_WAKING || phase == XZ_STANDBY || phase == XZ_READY || phase == XZ_LISTEN ||
          phase == XZ_THINK || phase == XZ_SPEAK || phase == XZ_RADIO ? 3 : 2;
 }
-// 只有常规对话页接受长按上/下键快捷打开名片/背单词。欢迎页、配网/绑定/联网、
-// 电台、错误、更新页以及菜单/设置/安装引导都保持原来的长按语义（尤其上键长按
-// 在安装引导页是“进入安装器”，不能被快捷方式抢走）。
+// Only the standby/ready root page accepts the long UP/DOWN shortcuts. The
+// conversation states and the menus keep DOWN/UP for navigation and the OK
+// long press for "back", so the shortcuts never shadow the exit.
 static bool chat_hold_shortcut_page(void) {
   if (X.page != CHAT) return false;
-  return X.view.phase == XZ_STANDBY || X.view.phase == XZ_READY || X.view.phase == XZ_LISTEN ||
-         X.view.phase == XZ_THINK || X.view.phase == XZ_SPEAK;
+  return X.view.phase == XZ_STANDBY || X.view.phase == XZ_READY;
+}
+// The root page: the conversation states where the page itself is the home.
+static bool home_phase(void) {
+  if (X.page != CHAT) return false;
+  return X.view.phase == XZ_STANDBY || X.view.phase == XZ_READY ||
+         X.view.phase == XZ_LISTEN || X.view.phase == XZ_THINK ||
+         X.view.phase == XZ_SPEAK || X.view.phase == XZ_WAKING ||
+         X.view.phase == XZ_FAREWELL;
 }
 static lv_obj_t *text(const char *s, int x, int y, int w, const lv_font_t *font,
                       uint32_t color) {
@@ -158,7 +166,7 @@ static lv_obj_t *panel(lv_obj_t *parent, int x, int y, int w, int h, bool focuse
   return o;
 }
 static void footer(const char *hint) {
-  center(text(hint, 16, 292, 208, &ui_font_caption, XZ_UI_MUTED));
+  center(text(hint, 16, 278, 208, &ui_font_caption, XZ_UI_MUTED));
 }
 static void message_text(const char *detail) {
   const xz_theme_t *pack = X.view.avatar == XZ_OFFICIAL_AVATAR ? xz_theme_installed() : NULL;
@@ -208,8 +216,8 @@ static void menu_update_dot(lv_event_t *event) {
   lv_draw_rect_dsc_t rect;
   lv_draw_rect_dsc_init(&rect);
   rect.radius = LV_RADIUS_CIRCLE;
-  rect.bg_color = lv_color_hex(0xFF936D);
-  rect.border_color = lv_color_hex(0x59352E);
+  rect.bg_color = lv_color_hex(XZ_UI_ACCENT);
+  rect.border_color = lv_color_hex(XZ_UI_LINE);
   rect.bg_opa = rect.border_opa = LV_OPA_COVER;
   rect.border_width = 1;
   lv_draw_rect(lv_event_get_layer(event), &rect, &dot);
@@ -329,7 +337,7 @@ static void show_portrait(int y) {
   motion(X.motion);
   lv_timer_resume(X.motion);
 }
-static void render(void) {
+static void render_page(void) {
   if (X.motion) lv_timer_pause(X.motion);
   X.welcome_drawn = false;
   lv_obj_clean(X.root);
@@ -369,11 +377,11 @@ static void render(void) {
       if (!installing) center(text("发现新版会自动安装", 12, 207, 216, &ui_font_body, XZ_UI_MUTED));
     }
     if (result) {
-      control("重试", 0, 2, 251);
-      control("返回", 1, 2, 251);
+      control("重试", 0, 2, 240);
+      control("返回", 1, 2, 240);
       footer("上下选择 · 确定执行");
     } else if (!installing) {
-      control("返回", 0, 1, 251);
+      control("返回", 0, 1, 240);
       footer("确定返回");
     }
     return;
@@ -402,7 +410,7 @@ static void render(void) {
     } else {
       text("正在检查卡上的安装器…", 16, 112, 208, &ui_font_body, XZ_UI_INK);
     }
-    footer("下键 · 返回");
+    /* back hint lives in return_hint() */
     return;
   }
   if (X.page == CHAT && X.view.phase == XZ_RADIO) {
@@ -417,9 +425,6 @@ static void render(void) {
     lv_obj_remove_flag(X.radio_meter,LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(X.radio_meter,radio_draw,LV_EVENT_DRAW_MAIN,NULL);
     center(text("听见此刻",16,225,208,&ui_font_body,XZ_UI_MUTED));
-    center(text("上键 · 换台",16,250,208,&ui_font_body,XZ_UI_MUTED));
-    lv_obj_t *back=panel(X.root,54,276,132,30,false);
-    center(ui_theme_text(back,"下键 · 返回",2,4,128,&ui_font_title,XZ_UI_INK));
     motion(X.motion);
     return;
   }
@@ -445,11 +450,11 @@ static void render(void) {
         lv_obj_set_size(tag, 57, 23);
         lv_obj_set_style_radius(tag, 8, 0);
         lv_obj_set_style_border_width(tag, 1, 0);
-        lv_obj_set_style_border_color(tag, lv_color_hex(0x7C523D), 0);
-        lv_obj_set_style_bg_color(tag, lv_color_hex(0x392C27), 0);
+        lv_obj_set_style_border_color(tag, lv_color_hex(XZ_UI_ACCENT), 0);
+        lv_obj_set_style_bg_color(tag, lv_color_hex(XZ_UI_ACCENT), 0);
         lv_obj_set_style_bg_opa(tag, LV_OPA_COVER, 0);
         lv_obj_set_style_text_font(tag, &ui_font_body, 0);
-        lv_obj_set_style_text_color(tag, lv_color_hex(0xFFBB91), 0);
+        lv_obj_set_style_text_color(tag, lv_color_hex(XZ_UI_ON_ACCENT), 0);
         lv_obj_set_style_pad_top(tag, (23 - lv_font_get_line_height(&ui_font_body)) / 2 - 1, 0);
         center(tag);
       }
@@ -482,7 +487,7 @@ static void render(void) {
       center(text("结束对话后开始计时", 16, 211, 208, &ui_font_body, XZ_UI_MUTED));
       center(text(X.setting_error ? "保存失败，请重试" : "上下调整 · 确定保存", 12, 249, 216, &ui_font_body,
                   X.setting_error ? XZ_UI_ACCENT : XZ_UI_MUTED));
-      footer("长按确定   取消");
+      /* back hint lives in return_hint() */
       return;
     }
     lv_obj_t *bar = X.volume_bar = lv_bar_create(X.root);
@@ -498,7 +503,7 @@ static void render(void) {
     lv_bar_set_range(bar, 0, 100); lv_bar_set_value(bar, X.edit_volume, LV_ANIM_OFF);
     center(text("上下调整 · 确定保存", 12, 215, 216, &ui_font_title, XZ_UI_INK));
     if (X.setting_error) center(text("保存失败，请重试", 12, 249, 216, &ui_font_title, XZ_UI_ACCENT));
-    footer("长按确定   取消");
+    /* back hint lives in return_hint() */
     return;
   }
   if (X.page == HELP) {
@@ -512,17 +517,15 @@ static void render(void) {
       center(text("首次绑定请先联网\n六位码会显示在对话页", 18, 158, 204, &ui_font_body, XZ_UI_INK));
       center(text("能正常对话就已绑定", 20, 212, 200, &ui_font_body, XZ_UI_MUTED));
     }
-    control("返回", 0, 1, 274);
+    control("返回", 0, 1, 264);
     return;
   }
   if (X.page == CHAT && (X.view.phase == XZ_BOOT || X.view.phase == XZ_WELCOME)) {
     show_portrait(49);
     if (X.view.phase == XZ_WELCOME) {
-      center(text("hi，我是小智", 14, 205, 212, &ui_font_title, XZ_UI_INK));
-      center(text("短按右下键配置网络", 14, 234, 212, &ui_font_body, XZ_UI_MUTED));
-      if (XZ_INSTALLER_ENTRY_ENABLED)
-        center(text("长按右下键可用手机装玩法", 14, 252, 212, &ui_font_caption, XZ_UI_MUTED));
-      control("配置网络", 0, 1, 274);
+      center(text("hi，我是小智", 14, 200, 212, &ui_font_title, XZ_UI_INK));
+      center(text("短按右下键配置网络", 14, 230, 212, &ui_font_body, XZ_UI_MUTED));
+      control("配置网络", 0, 1, 264);
       lv_obj_add_event_cb(X.choice[0], welcome_drawn, LV_EVENT_DRAW_POST, NULL);
     }
     return;
@@ -534,7 +537,7 @@ static void render(void) {
       panel(X.root, 12, 50, 216, 88, false);
       panel(X.root, 12, 148, 216, 88, false);
       if (*X.view.detail) {
-        X.message=text(X.view.detail,16,245,208,&ui_font_title,XZ_UI_ACCENT);
+        X.message=text(X.view.detail,16,243,208,&ui_font_title,XZ_UI_ACCENT);
         lv_obj_set_height(X.message,22);
         lv_label_set_long_mode(X.message,LV_LABEL_LONG_DOT);
       }
@@ -579,8 +582,8 @@ static void render(void) {
       action = "重新获取";
     else if (X.view.phase == XZ_ERROR || X.view.phase == XZ_OFF)
       action = "重试";
-    control(action, 0, 2, 274);
-    control("菜单", 1, 2, 274);
+    control(action, 0, 2, 268);
+    control("菜单", 1, 2, 268);
     return;
   }
   char count[24];
@@ -592,10 +595,10 @@ static void render(void) {
   if (X.page == APPEARANCE) {
     center(text("上下切换 · 确定选用", 12, 236, 216, &ui_font_title, XZ_UI_INK));
     center(
-        text(X.view.avatar==XZ_OFFICIAL_AVATAR ? (xz_theme_installed()?"已载入官方主题包":"可从小智主题工具安装") : "名字与性格在云端设置", 12, 274, 216, &ui_font_title, XZ_UI_INK));
+        text(X.view.avatar==XZ_OFFICIAL_AVATAR ? (xz_theme_installed()?"已载入官方主题包":"可从小智主题工具安装") : "名字与性格在云端设置", 12, 270, 216, &ui_font_title, XZ_UI_INK));
     return;
   }
-  lv_obj_t *bubble = panel(X.root, 12, 216, 216, 54, false);
+  lv_obj_t *bubble = panel(X.root, 12, 212, 216, 54, false);
   bool official=X.view.avatar==XZ_OFFICIAL_AVATAR;
   if (official) lv_obj_set_style_bg_color(bubble,lv_color_hex(ui_official_background()),0);
   X.message = ui_theme_text(bubble,X.view.detail,10,6,196,official?ui_official_font():&ui_font_body,
@@ -604,9 +607,27 @@ static void render(void) {
   lv_label_set_long_mode(X.message, LV_LABEL_LONG_DOT);
   center(X.message);
   message_text(X.view.detail);
-  control(primary_action(X.view.phase), 0, 3, 276);
-  control("形象", 1, 3, 276);
-  control("菜单", 2, 3, 276);
+  control(primary_action(X.view.phase), 0, 3, 266);
+  control("形象", 1, 3, 266);
+  control("菜单", 2, 3, 266);
+}
+
+// Every page ends with the same, always-visible way back: OK long returns one
+// level (the root page returns to the standby home), and on the root page a
+// short DOWN press returns too.
+static void return_hint(void) {
+  const char *hint = "长按确定·返回";
+  if (X.page == CHAT) {
+    if (home_phase()) hint = "下键短按·返回   长按确定·返回";
+    else if (X.view.phase == XZ_RADIO) hint = "上下换台  确定返回  长按返回";
+  } else if (value_page()) {
+    hint = "长按确定·取消";
+  }
+  center(text(hint, 6, 302, 228, &ui_font_caption, XZ_UI_MUTED));
+}
+static void render(void) {
+  render_page();
+  return_hint();
 }
 void ui_xiaozhi_open(const xz_view_t *v, const companion_portrait_t *art) {
   if (X.root)
@@ -624,6 +645,40 @@ void ui_xiaozhi_open(const xz_view_t *v, const companion_portrait_t *art) {
   X.motion = lv_timer_create(motion, 140, NULL);
   render();
   lv_screen_load(X.root);
+}
+// The standby XiaoZhi page is the home page. Keep one compact synthetic view so
+// the worker can redraw the same page after a conversation or a child page,
+// without a second (heart-page) home.
+static xz_view_t home_view;
+static const companion_portrait_t *home_art;
+void ui_xiaozhi_open_home(const companion_portrait_t *portrait) {
+  home_art = portrait;
+  if (X.root) { ui_xiaozhi_show_home(); return; }
+  memset(&home_view, 0, sizeof home_view);
+  home_view.phase = XZ_STANDBY;
+  home_view.revision = 1;
+  snprintf(home_view.detail, sizeof home_view.detail, "在呢，想聊点什么？");
+  ui_xiaozhi_open(&home_view, home_art);
+}
+void ui_xiaozhi_show_home(void) {
+  if (!X.root) {
+    if (!home_art) return;
+    home_view.phase = XZ_STANDBY;
+    ui_xiaozhi_open(&home_view, home_art);
+    return;
+  }
+  X.page = CHAT;
+  X.selection = 0;
+  X.setting_error = false;
+  home_view.phase = XZ_STANDBY;
+  home_view.output_active = false;
+  home_view.revision++;
+  X.view = home_view;
+  render();
+  lv_screen_load(X.root);
+}
+void ui_xiaozhi_focus(void) {
+  if (X.root) lv_screen_load(X.root);
 }
 void ui_xiaozhi_update(const xz_view_t *v, const companion_portrait_t *art) {
   if (!X.root)
@@ -746,6 +801,14 @@ static ui_xz_action_t begin_update_check(void) {
 ui_xz_action_t ui_xiaozhi_key(ui_play_key_t key, unsigned *avatar) {
   if (!X.root)
     return UI_XZ_NONE;
+  if (key == UI_PLAY_OK_HOLD) {
+    // One unified back gesture: from the conversation page (any phase) it goes
+    // straight to the standby home, from a menu page it leaves one level.
+    if (X.page == CHAT) return UI_XZ_HOME;
+    key = UI_PLAY_BACK;
+  }
+  if (key == UI_PLAY_DOWN && home_phase())
+    return UI_XZ_HOME;      // short DOWN also returns from the root page
   if (key == UI_PLAY_UP_HOLD) {
     // 安装引导页的上键长按仍是“进入安装器”；对话页则直接打开名片。
     if (XZ_INSTALLER_ENTRY_ENABLED && X.page == INSTALL_GUIDE &&
@@ -874,11 +937,11 @@ ui_xz_action_t ui_xiaozhi_key(ui_play_key_t key, unsigned *avatar) {
     return UI_XZ_NONE;
   }
   if (X.page == CHAT && X.view.phase == XZ_RADIO) {
-    // 播放中：上/下切台（含我的音乐列表），确定停止回到待机，长按确定退出。
+    // 播放中：上/下切台（含我的音乐列表），确定停止并回到应用网格，长按确定
+    // 直接回到待机首页（统一返回手势）。
     if (key == UI_PLAY_UP) return UI_XZ_RADIO_NEXT;
     if (key == UI_PLAY_DOWN) return UI_XZ_RADIO_PREV;
-    if (key == UI_PLAY_OK) return UI_XZ_TALK;
-    if (key == UI_PLAY_BACK) return UI_XZ_EXIT;
+    if (key == UI_PLAY_OK) return UI_XZ_GRID;
     return UI_XZ_NONE;
   }
   unsigned count = X.page == MENU ? MENU_COUNT : chat_control_count(X.view.phase);

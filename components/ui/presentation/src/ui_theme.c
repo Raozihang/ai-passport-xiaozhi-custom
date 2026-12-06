@@ -59,8 +59,12 @@ static void battery_draw(lv_event_t *event) {
     lv_area_t body; lv_obj_get_coords(b->icon, &body);
     int x = body.x1, y = body.y1;
     body.x2 = x + BATT_BODY_W - 1;
-    lv_color_t ink = lv_color_hex(b->level == 0 ? UI_MUTED : b->level == 1 ? 0xE0463A :
-                                  b->level == 2 ? 0xF2C14E : UI_INK);
+    // Follow the page ink so the same status bar works on dark legacy pages and
+    // on the light soft-skin pages; only the two warning levels keep their hue.
+    lv_color_t ink = lv_obj_get_style_text_color(lv_obj_get_parent(b->icon), 0);
+    if (b->level == 0) ink = lv_color_hex(UI_MUTED);
+    else if (b->level == 1) ink = lv_color_hex(0xE0463A);
+    else if (b->level == 2) ink = lv_color_hex(0xF2C14E);
     lv_draw_rect_dsc_t rect; lv_draw_rect_dsc_init(&rect);
     rect.bg_opa = rect.border_opa = LV_OPA_COVER;
     rect.bg_color = lv_obj_get_style_bg_color(lv_obj_get_parent(b->icon), 0); rect.border_color = ink;
