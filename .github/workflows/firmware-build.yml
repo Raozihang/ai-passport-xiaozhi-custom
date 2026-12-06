@@ -24,11 +24,18 @@ jobs:
 
       - name: Install Python deps
         shell: bash
-        run: python -m pip install --no-cache-dir pillow
+        run: |
+          set -e
+          . "$IDF_PATH/export.sh" >/dev/null 2>&1 || true
+          python -m pip --version
+          python -m pip install --no-cache-dir --break-system-packages pillow 2>/dev/null \
+            || python -m pip install --no-cache-dir pillow
+          python -c "import PIL; print('Pillow', PIL.__version__)"
 
       - name: Build firmware
         shell: bash
         run: |
+          set -e
           . "$IDF_PATH/export.sh" >/dev/null
           idf.py set-target esp32c3
           idf.py build
@@ -36,7 +43,7 @@ jobs:
       - name: Show size
         shell: bash
         run: |
-          . "$IDF_PATH/export.sh" >/dev/null
+          . "$IDF_PATH/export.sh" >/dev/null || true
           idf.py size 2>/dev/null | tail -30 || true
 
       - name: Upload artifact
