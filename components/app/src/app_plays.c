@@ -10,6 +10,7 @@
 #include "presentation/ui_plays.h"
 #include "presentation/ui_game.h"
 #include "presentation/ui_games.h"
+#include "presentation/ui_tools.h"
 #include "presentation/ui_button_guide.h"
 #include "services/answer_picker.h"
 #include "services/answer_content.h"
@@ -211,7 +212,7 @@ static void mic_finish(uint64_t ended_ms) {
     }
 }
 static bool launch(int play) {
-    if (atomic_load(&active) != PLAY_MENU || play < 0 || play > UI_PLAY_2048) return true;
+    if (atomic_load(&active) != PLAY_MENU || play < 0 || play > UI_PLAY_TOOLS) return true;
     cancel_microphone();
     char sn[24] = {0}, key[HAL_IDENTITY_KEY_CAP] = {0};
     bool identity_ready = play != UI_PLAY_CONNECT;
@@ -253,6 +254,8 @@ static bool launch(int play) {
         int saved_best = atomic_load(&best_score);
         ui_games_open(play == UI_PLAY_SNAKE ? UI_GAMES_SNAKE : UI_GAMES_2048,
                       saved_best > 0 ? (unsigned)saved_best : 0, child_exited, NULL);
+    } else if (play == UI_PLAY_TOOLS) {
+        ui_tools_open(child_exited, NULL);
     } else if (play == UI_PLAY_CONNECT) {
         // An existing connection must not hide a QR explicitly opened by the
         // user. A new connection after entry returns home just like cold boot.
@@ -498,6 +501,18 @@ static void button(const play_event_t *event) {
         ui_games_key(game_key);
         return;
     }
+    if (mode == UI_PLAY_TOOLS) {
+        ui_tools_key_t tool_key;
+        if (index == 0 && kind == HAL_BTN_CLICK) tool_key = UI_TOOLS_KEY_UP;
+        else if (index == 1 && kind == HAL_BTN_CLICK) tool_key = UI_TOOLS_KEY_DOWN;
+        else if (index == 0 && kind == HAL_BTN_DOUBLE) tool_key = UI_TOOLS_KEY_LEFT;
+        else if (index == 1 && kind == HAL_BTN_DOUBLE) tool_key = UI_TOOLS_KEY_RIGHT;
+        else if (index == 2 && kind == HAL_BTN_CLICK) tool_key = UI_TOOLS_KEY_OK;
+        else if (index == 2 && kind == HAL_BTN_LONG) tool_key = UI_TOOLS_KEY_BACK;
+        else return;
+        ui_tools_key(tool_key);
+        return;
+    }
     bool back = index == 2 && kind == HAL_BTN_LONG;
     ui_play_key_t key;
     if (back) key = UI_PLAY_BACK;
@@ -528,7 +543,7 @@ static void ui_device_preferences(void) {
 static void refresh(uint64_t now) {
     int mode = atomic_load(&active);
     if (mode == PLAY_CLOSED || mode == PLAY_MENU || mode == UI_PLAY_DODGE ||
-        mode == UI_PLAY_SNAKE || mode == UI_PLAY_2048) return;
+        mode == UI_PLAY_SNAKE || mode == UI_PLAY_2048 || mode == UI_PLAY_TOOLS) return;
     if (!platform_lvgl_lock(100)) return;
     mode = atomic_load(&active); // A child may have exited while this worker waited.
     // Apply vocabulary results even when the page is no longer visible, so a
@@ -719,6 +734,7 @@ static void worker(void *arg) {
             if (!platform_lvgl_lock(100)) continue;
             ui_game_pause_for_sleep();
             ui_games_pause_for_sleep();
+            ui_tools_pause_for_sleep();
             // A network page cannot survive deep sleep; close it before any
             // request result tries to touch deleted labels.
             if (ui_vocab_is_active()) { ui_vocab_close(); xz_vocab_cancel(); }

@@ -1,5 +1,6 @@
 #include "presentation/ui_plays.h"
 #include "presentation/ui_games.h"
+#include "presentation/ui_tools.h"
 #include "presentation/ui_theme.h"
 #include "services/answer_content.h"
 #include <stdio.h>
@@ -24,11 +25,11 @@ static struct {
 } P;
 
 // 菜单位置与语义 ID 解耦;项目顺序由 app 的 ui_play_id_t 决定。
-enum { MENU_COUNT = 8, MENU_ROWS = 4 };
+enum { MENU_COUNT = 9, MENU_ROWS = 4 };
 static const char *const titles[MENU_COUNT] = {"小智 AI 对话", "答案之书", "蓝牙翻页笔", "障碍躲避游戏",
-    UI_GAMES_SNAKE_TITLE, "2048", "连接小程序", "返回首页"};
+    UI_GAMES_SNAKE_TITLE, "2048", UI_TOOLS_TITLE, "连接小程序", "返回首页"};
 static const ui_play_id_t menu_plays[MENU_COUNT - 1] = {UI_PLAY_XIAOZHI, UI_PLAY_ANSWER,
-    UI_PLAY_CLICKER, UI_PLAY_DODGE, UI_PLAY_SNAKE, UI_PLAY_2048, UI_PLAY_CONNECT};
+    UI_PLAY_CLICKER, UI_PLAY_DODGE, UI_PLAY_SNAKE, UI_PLAY_2048, UI_PLAY_TOOLS, UI_PLAY_CONNECT};
 
 
 static void clear(ui_plays_mode_t mode) {
