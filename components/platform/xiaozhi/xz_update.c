@@ -168,8 +168,9 @@ void xz_check_update(bool *wifi_up, atomic_bool *cancel, xz_status_fn show) {
     const char *local = esp_app_get_description()->version;
     char token[XZ_VOCAB_TOKEN_BYTES], version[OTA_VERSION_BYTES], text[192];
     if (atomic_load(cancel)) return;
-    if (!*wifi_up || !xz_wifi_online()) {
-        if (*wifi_up) xz_wifi_close();
+    // The application-layer manager may already own a live station; reuse it.
+    if (!xz_wifi_online()) {
+        xz_wifi_close();
         show(XZ_UPDATING, "正在连接已保存的 Wi-Fi");
         *wifi_up = xz_wifi_open(false, cancel, show, NULL, NULL);
         if (!*wifi_up) {

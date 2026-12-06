@@ -1,5 +1,6 @@
 #pragma once
 #include "hal/hal_audio.h"
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 typedef enum {
@@ -64,6 +65,14 @@ bool xiaozhi_stopped(
 // Read-only Wi-Fi link probe used by the companion home status bar.
 bool xiaozhi_wifi_online(void);
 int xiaozhi_wifi_rssi(void);
+// Wi-Fi ownership sits in the application layer (app_net.c). At boot and while
+// the home page is visible the background manager owns the station; the voice
+// worker only borrows an already-online link. These are the manager's only
+// start/stop primitives: connect saved profiles without any UI, and release
+// the station for an exclusive owner (advertisement AP, provisioning, sleep).
+bool xiaozhi_wifi_connect_saved(atomic_bool *cancel);
+bool xiaozhi_wifi_saved_network(void);
+void xiaozhi_wifi_disconnect(void);
 void xiaozhi_talk(void); /* End audio and park on the online portrait. */
 void xiaozhi_radio_step(int direction);
 /* UI-started listening. The request survives the launch handshake: the next
