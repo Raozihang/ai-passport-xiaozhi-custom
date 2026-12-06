@@ -13,3 +13,65 @@ CONFIG_LOG_DEFAULT_LEVEL=2
 # CONFIG_LOG_MAXIMUM_LEVEL_DEBUG is not set
 # CONFIG_LOG_MAXIMUM_LEVEL_VERBOSE is not set
 CONFIG_LOG_MAXIMUM_LEVEL=2
+
+# ==== Slim mini-program build: size trims verified against the source tree ====
+# LVGL widgets: only obj/label/image/button/bar/qrcode are referenced anywhere
+# in components/ main/ shared/ (grep for lv_<widget>_* symbols). The QR widget
+# embeds lv_canvas_t, so CANVAS has to stay enabled; it is required even though
+# no screen creates a canvas directly.
+CONFIG_LV_BUILD_EXAMPLES=n
+CONFIG_LV_BUILD_DEMOS=n
+CONFIG_LV_USE_ANIMIMG=n
+CONFIG_LV_USE_ARC=n
+CONFIG_LV_USE_ARCLABEL=n
+CONFIG_LV_USE_BUTTONMATRIX=n
+CONFIG_LV_USE_CALENDAR=n
+CONFIG_LV_USE_CHART=n
+CONFIG_LV_USE_CHECKBOX=n
+CONFIG_LV_USE_DROPDOWN=n
+CONFIG_LV_USE_IMAGEBUTTON=n
+CONFIG_LV_USE_KEYBOARD=n
+CONFIG_LV_USE_LED=n
+CONFIG_LV_USE_LINE=n
+CONFIG_LV_USE_LIST=n
+CONFIG_LV_USE_MENU=n
+CONFIG_LV_USE_MSGBOX=n
+CONFIG_LV_USE_ROLLER=n
+CONFIG_LV_USE_SCALE=n
+CONFIG_LV_USE_SLIDER=n
+CONFIG_LV_USE_SPAN=n
+CONFIG_LV_USE_SPINBOX=n
+CONFIG_LV_USE_SPINNER=n
+CONFIG_LV_USE_SWITCH=n
+CONFIG_LV_USE_TEXTAREA=n
+CONFIG_LV_USE_TABLE=n
+CONFIG_LV_USE_TABVIEW=n
+CONFIG_LV_USE_TILEVIEW=n
+CONFIG_LV_USE_WIN=n
+CONFIG_LV_USE_OBSERVER=n
+CONFIG_LV_USE_GRID=n
+CONFIG_LV_USE_THEME_SIMPLE=n
+CONFIG_LV_LABEL_TEXT_SELECTION=n
+
+# Defensive message text: assertions still abort() on failure, but no longer
+# print file/line/expression strings. Switch ASSERTIONS_ENABLE back on for a
+# debug build; CHECKS_SILENT drops only the ESP_RETURN_ON_*/ESP_EXIT_ON_* text.
+CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_ENABLE=n
+CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_SILENT=y
+CONFIG_COMPILER_OPTIMIZATION_CHECKS_SILENT=y
+# esp_err_to_name() only feeds log lines here.
+CONFIG_ESP_ERR_TO_NAME_LOOKUP=n
+
+# Pixel formats actually used by components/: RGB565, RGB565A8, A4/A8 masks,
+# ARGB8888 and I1 (QR canvas). The panel byte-swap uses
+# lv_draw_sw_rgb565_swap(), not the RGB565_SWAPPED blend path.
+CONFIG_LV_DRAW_SW_SUPPORT_RGB565_SWAPPED=n
+CONFIG_LV_DRAW_SW_SUPPORT_RGB888=n
+CONFIG_LV_DRAW_SW_SUPPORT_XRGB8888=n
+CONFIG_LV_DRAW_SW_SUPPORT_L8=n
+CONFIG_LV_DRAW_SW_SUPPORT_AL88=n
+# newlib already provides mem*/str*/vsnprintf; drop LVGL's private copies.
+CONFIG_LV_USE_BUILTIN_STRING=n
+CONFIG_LV_USE_CLIB_STRING=y
+CONFIG_LV_USE_BUILTIN_SPRINTF=n
+CONFIG_LV_USE_CLIB_SPRINTF=y

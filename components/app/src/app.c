@@ -1453,8 +1453,7 @@ static void show_startup_brand(void) {
     }
     vTaskDelay(pdMS_TO_TICKS(200));
 #if PERIPH_AUDIO && !AUDIO_MIC_PASSTHROUGH_TEST
-    unsigned samples = xiaozhi_play_startup_sound();
-    ESP_LOGI(TAG, "startup_chime samples=%u", samples);
+    (void)xiaozhi_play_startup_sound();
 #endif
     while (shown && (uint32_t)(esp_timer_get_time()/1000)-started < UI_BOOT_DURATION_MS)
         vTaskDelay(pdMS_TO_TICKS(10));
