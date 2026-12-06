@@ -86,7 +86,8 @@ static void vocab_apply_event(const xz_vocab_event_t *event) {
     case XZ_VOCAB_EVENT_READY: {
         ui_vocab_result_t result =
             ui_vocab_show_items(event->items, event->count, event->total, event->done,
-                                event->date, event->offset, event->next_offset);
+                                event->date, event->offset, event->next_offset, event->source,
+                                event->stale != 0, event->cached_count);
         if (result.next_page) vocab_next_page();
         break;
     }
@@ -385,6 +386,11 @@ static void button(const play_event_t *event) {
                 break;
             case UI_VOCAB_RETRY: (void)xz_vocab_retry(); break;
             case UI_VOCAB_CONTINUE: (void)xz_vocab_continue(); break;
+            case UI_VOCAB_NEXT_DAY:
+                // Completion page UP: tomorrow's plan needs the network. Without
+                // Wi-Fi the page shows 需要联网 instead of a request error.
+                if (!xz_vocab_next_day()) ui_vocab_show_needs_network();
+                break;
             default: break;
             }
             platform_lvgl_unlock();

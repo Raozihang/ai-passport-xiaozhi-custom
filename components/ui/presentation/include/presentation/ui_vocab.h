@@ -38,12 +38,21 @@ typedef enum {
     UI_VOCAB_ERROR,
 } ui_vocab_state_t;
 
+// Where the page's words came from; drives the small source marker (offline
+// cache note / tomorrow progress) without adding any new object to the screen.
+typedef enum {
+    UI_VOCAB_SOURCE_ONLINE = 0,  // live day queue
+    UI_VOCAB_SOURCE_CACHE,       // replay of today's offline cache
+    UI_VOCAB_SOURCE_TOMORROW,    // tomorrow's plan (day_offset=1)
+} ui_vocab_source_t;
+
 typedef enum {
     UI_VOCAB_NONE = 0,
     UI_VOCAB_GRADE,     // result.item/q/familiar must be submitted in the background
     UI_VOCAB_EXIT,      // leave the page and return to the menu
     UI_VOCAB_RETRY,     // error page: fetch again
     UI_VOCAB_CONTINUE,  // pairing page: the code was read, fetch the queue
+    UI_VOCAB_NEXT_DAY,  // completion page UP: load tomorrow's plan
 } ui_vocab_action_t;
 
 // The page's local queue is one /session page (at most 25 words) plus re-inserted
@@ -88,10 +97,18 @@ void ui_vocab_show_pairing(const char *code);
 // next_offset come from the server page; next_offset < total means more pages.
 // Items the server reports as already passed are dropped. When a whole page is
 // dropped that way, the result asks for the next page (or finishes the day).
+// source says whether this is the live queue, an offline cache replay or the
+// tomorrow plan; cache_stale marks a cached day that is not today (still
+// readable, shown as "缓存为 X 日"); cached_count is the cache size (0 for
+// online/tomorrow) and is shown as "离线 · 缓存N词".
 ui_vocab_result_t ui_vocab_show_items(vocab_item_t *items, uint16_t count, uint16_t total,
                                       uint16_t done, const char *date, uint16_t offset,
-                                      uint16_t next_offset);
+                                      uint16_t next_offset, uint8_t source, bool cache_stale,
+                                      uint16_t cached_count);
 void ui_vocab_show_error(uint8_t error);                 // vocab_error_t
+// Completion page: UP asked for tomorrow's plan but there is no network. Keeps
+// the completion screen and shows "需要联网" instead of a request error page.
+void ui_vocab_show_needs_network(void);
 // Applies one /grade result. The returned result may carry next_page=true when
 // this was the last awaited answer of a page that has more pages behind it.
 ui_vocab_result_t ui_vocab_grade_result(const ui_vocab_grade_t *grade);

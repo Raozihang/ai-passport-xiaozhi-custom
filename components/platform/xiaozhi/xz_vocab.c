@@ -1,5 +1,6 @@
 #include "xz_vocab.h"
 #include "xz_network.h"
+#include "services/vocab_cache.h"
 #include "cJSON.h"
 #include "esp_app_desc.h"
 #include "esp_crt_bundle.h"
@@ -20,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 
 // Vocabulary API client. Everything that can block (NVS, DNS, TLS, cJSON) runs
 // on its own task; the LVGL/voice worker only exchanges small events with it.
@@ -39,14 +41,32 @@
 #define VOCAB_API_TLS "https://socializing.rzh.email/vocab/api"
 #define VOCAB_API_PLAIN "http://103.116.246.203:8443/vocab/api"
 #define VOCAB_NS "vocab"
+// Offline day cache + answer retry queue live in their own namespace, so a
+// failed cache write can never damage the day-to-day identity/token.
+#define VOCAB_CACHE_NS "vocab_cache"
 #define VOCAB_TASK_STACK 8192            // TLS handshake + cJSON need real stack
 #define VOCAB_TASK_PRIORITY 4
 #define VOCAB_EVENT_DEPTH 8             // one result per queued answer must land
 #define VOCAB_CTRL_DEPTH 2
 #define VOCAB_GRADE_DEPTH 8
 #define VOCAB_RAW_BODY_CAP 512           // /device and /grade responses
+#define VOCAB_BATCH_ITEMS 20             // /grade/batch limit per request
+#define VOCAB_FLUSH_BATCHES 2            // per idle/exit flush (bounds the task hold)
+#define VOCAB_CLOCK_BASE 1735689600L     // 2025-01-01: earlier means clock unknown
+#define VOCAB_TZ_SECONDS (8 * 3600)      // server day is Asia/Shanghai
+// snapshot fetch result: not a transport failure, so the old /session path is
+// still worth trying (cache write/local parse problem, HTTP 200 with bad body).
+#define VOCAB_SNAPSHOT_LOCAL (-100)
 
-typedef enum { CMD_FETCH = 0, CMD_CONTINUE, CMD_NEXT_PAGE, CMD_RETRY, CMD_STOP } vocab_cmd_kind_t;
+typedef enum {
+    CMD_FETCH = 0,
+    CMD_CONTINUE,
+    CMD_NEXT_PAGE,
+    CMD_RETRY,
+    CMD_NEXT_DAY,
+    CMD_FLUSH,
+    CMD_STOP
+} vocab_cmd_kind_t;
 typedef struct {
     uint8_t kind;
 } vocab_cmd_t;
@@ -60,6 +80,7 @@ typedef struct {
     char *body;                          // raw collector, or filter->out
     size_t cap, len;
     vocab_json_filter_t *filter;         // when set, se/sz are dropped in flight
+    vocab_snapshot_t *snapshot;          // when set, the body is a 100-word snapshot
     bool overflow;
     char location[160];                  // Location header, for 3xx diagnostics
 } http_rx_t;
@@ -97,11 +118,45 @@ static bool s_defer_network_error;
 static bool s_deferred_error_valid;
 static bool s_request_ok;               // a fetch/continue actually succeeded
 static uint8_t s_deferred_error;
+// Worker-owned offline state. A cached day is at most four 25-word NVS blobs;
+// the cache/offline path only ever holds one encoded page in RAM, never the
+// whole 100-word day. The answer retry queue and local learning progress are
+// small flat arrays that are loaded lazily and persisted on every offline
+// answer (one NVS commit for both).
+static uint8_t s_source;                 // xz_vocab_source_t of the current page
+static uint8_t s_day_offset;             // 0 = today, 1 = tomorrow's plan
+static bool s_offline_session;           // further pages come from the NVS cache
+static bool s_flush_needed;              // upload queued offline answers when idle
+static bool s_cache_stale;               // cached day is not today
+static uint16_t s_page_ids[VOCAB_CACHE_CHUNK_WORDS]; // ids of the served page
+static unsigned s_page_id_count;
+static uint8_t s_chunk[VOCAB_CACHE_CHUNK_BYTES];     // one encoded page blob
+static uint8_t s_states[VOCAB_CACHE_MAX_WORDS];      // offline learning progress
+static bool s_states_loaded;
+static vocab_grade_entry_t s_queue[VOCAB_GRADE_QUEUE_MAX];
+static unsigned s_queue_count;
+static uint32_t s_queue_dropped;
+static bool s_queue_loaded;
+static vocab_snapshot_t s_snapshot;      // streaming /session/snapshot reader
+// Snapshot sink: the HTTP parser streams one filtered item object at a time
+// into the page blob; at most 25 items are held before the blob goes to NVS.
+static struct {
+    nvs_handle_t nvs;
+    size_t chunk_len;
+    unsigned chunk_index, chunk_items, total;
+    uint8_t phonetic_cap, gloss_cap;
+    vocab_cache_meta_t meta;
+    bool failed, replaced;
+} s_sink;
 #define VOCAB_WIFI_WAIT_MS 200
 #define VOCAB_WIFI_WAIT_TRIES 25        // 5 s total
 #define VOCAB_RETRY_DELAY_MS 1500
 
 void xz_vocab_items_free(vocab_item_t *items) { free(items); }
+
+// Streaming /session/snapshot sink (defined with the cache writer below).
+static bool snapshot_item(void *user, const char *json);
+static void snapshot_reset_attempt(void);
 
 static uint8_t vocab_error_for(int status) {
     if (status == -2) return VOCAB_ERROR_SERVICE;    // response larger than buffer
@@ -165,14 +220,16 @@ static void post_pairing(void) {
 }
 
 static void post_ready(vocab_item_t *items, uint16_t count, uint16_t total, uint16_t done,
-                       const char *date, uint16_t offset, uint16_t next_offset) {
+                       const char *date, uint16_t offset, uint16_t next_offset, uint8_t source,
+                       bool stale, uint16_t cached_count) {
     s_request_ok = true;
     s_page_at = offset;
     s_page_next = next_offset;
     s_page_total = total;
-    xz_vocab_event_t event = {.kind = XZ_VOCAB_EVENT_READY, .items = items, .count = count,
-                              .total = total, .done = done, .offset = offset,
-                              .next_offset = next_offset};
+    xz_vocab_event_t event = {.kind = XZ_VOCAB_EVENT_READY, .source = source,
+                              .stale = stale ? 1 : 0, .cached_count = cached_count,
+                              .items = items, .count = count, .total = total, .done = done,
+                              .offset = offset, .next_offset = next_offset};
     if (date) {
         size_t n = strlen(date);
         if (n >= sizeof event.date) n = sizeof event.date - 1;
@@ -196,6 +253,249 @@ static void post_graded(uint16_t item, bool ok, uint16_t pass_count, bool passed
                               .done = done,
                               .total = total};
     post_event(&event);
+}
+
+// ---- offline day cache (NVS namespace "vocab_cache") ----------------------
+// The cache keeps the day's first 100 words plus the server's per-word state.
+// A page is one blob of <=25 encoded words, so serving an offline page is one
+// NVS read and never the whole day. Local offline answers go into a small
+// persistent FIFO that /grade/batch uploads once the network is back; the
+// per-word progress bytes are saved in the same commit.
+//
+// NVS budget: the "nvs" partition is only 24 KiB and also holds Wi-Fi config.
+// The encoder's caps are therefore chosen from nvs_get_stats() free_entries
+// before writing: the worst-case page size reserves the room first, so a full
+// 100-word cache fits without ever overwriting another namespace's keys.
+
+#define VOCAB_CACHE_KEY_META "m"
+#define VOCAB_CACHE_KEY_STATE "s"
+#define VOCAB_CACHE_KEY_QUEUE "q"
+
+static void cache_nvs_stats(const char *when) {
+    nvs_stats_t stats;
+    if (nvs_get_stats("nvs", &stats) == ESP_OK)
+        ESP_LOGW(TAG, "NVS(%s) free=%u avail=%u used=%u total=%u", when,
+                 (unsigned)stats.free_entries, (unsigned)stats.available_entries,
+                 (unsigned)stats.used_entries, (unsigned)stats.total_entries);
+}
+
+static bool cache_meta_load(vocab_cache_meta_t *meta) {
+    nvs_handle_t nvs;
+    if (nvs_open(VOCAB_CACHE_NS, NVS_READONLY, &nvs) != ESP_OK) return false;
+    size_t len = 0;
+    bool ok = nvs_get_blob(nvs, VOCAB_CACHE_KEY_META, NULL, &len) == ESP_OK &&
+              len <= sizeof s_chunk &&
+              nvs_get_blob(nvs, VOCAB_CACHE_KEY_META, s_chunk, &len) == ESP_OK &&
+              vocab_cache_decode_meta(s_chunk, len, meta);
+    nvs_close(nvs);
+    return ok;
+}
+
+// A stored, usable day exists (no NVS writes, no item decoding).
+static bool cache_available(void) {
+    vocab_cache_meta_t meta;
+    return cache_meta_load(&meta) && meta.count > 0;
+}
+
+static void cache_erase(void) {
+    nvs_handle_t nvs;
+    if (nvs_open(VOCAB_CACHE_NS, NVS_READWRITE, &nvs) != ESP_OK) return;
+    (void)nvs_erase_key(nvs, VOCAB_CACHE_KEY_META);
+    (void)nvs_erase_key(nvs, VOCAB_CACHE_KEY_STATE);
+    for (unsigned i = 0; i < VOCAB_CACHE_MAX_CHUNKS; ++i) {
+        char key[3] = {'c', (char)('0' + i), '\0'};
+        (void)nvs_erase_key(nvs, key);
+    }
+    (void)nvs_commit(nvs);
+    nvs_close(nvs);
+}
+
+// The server day is Asia/Shanghai; a cache is stale when the locally synced
+// clock (SNTP/BLE, same source as the profile clock) says another day. With no
+// synced clock yet the cache is treated as current: claiming "缓存为 X 日"
+// without knowing today's date would be wrong.
+static bool vocab_today(char out[VOCAB_CACHE_DATE_BYTES]) {
+    time_t now = time(NULL);
+    if (now < VOCAB_CLOCK_BASE) return false;
+    time_t local = now + VOCAB_TZ_SECONDS;
+    struct tm tm;
+    if (!gmtime_r(&local, &tm)) return false;
+    char text[24];
+    int n = snprintf(text, sizeof text, "%04d-%02d-%02d", tm.tm_year + 1900, tm.tm_mon + 1,
+                     tm.tm_mday);
+    if (n != 10) return false;
+    memcpy(out, text, 11);
+    return true;
+}
+
+static bool cache_day_stale(const char *date) {
+    char today[VOCAB_CACHE_DATE_BYTES];
+    if (!vocab_today(today)) return false;
+    return !vocab_cache_same_day(date, today);
+}
+
+static uint16_t cache_offline_done(const vocab_cache_meta_t *meta) {
+    unsigned done = meta->done + vocab_cache_passed_count(s_states, meta->count);
+    return (uint16_t)(done > meta->count ? meta->count : done);
+}
+
+static bool cache_states_load(const vocab_cache_meta_t *meta) {
+    s_states_loaded = true;
+    memset(s_states, 0, sizeof s_states);
+    nvs_handle_t nvs;
+    if (nvs_open(VOCAB_CACHE_NS, NVS_READONLY, &nvs) != ESP_OK) return false;
+    size_t len = 0;
+    bool ok = nvs_get_blob(nvs, VOCAB_CACHE_KEY_STATE, NULL, &len) == ESP_OK &&
+              len <= sizeof s_chunk &&
+              nvs_get_blob(nvs, VOCAB_CACHE_KEY_STATE, s_chunk, &len) == ESP_OK &&
+              vocab_cache_decode_states(s_chunk, len, meta, s_states, meta->count);
+    if (!ok) memset(s_states, 0, sizeof s_states);
+    nvs_close(nvs);
+    return ok;
+}
+
+static void queue_load(void) {
+    if (s_queue_loaded) return;
+    s_queue_loaded = true;
+    s_queue_count = 0;
+    s_queue_dropped = 0;
+    nvs_handle_t nvs;
+    if (nvs_open(VOCAB_CACHE_NS, NVS_READONLY, &nvs) != ESP_OK) return;
+    size_t len = 0;
+    int decoded = -1;
+    if (nvs_get_blob(nvs, VOCAB_CACHE_KEY_QUEUE, NULL, &len) == ESP_OK &&
+        len <= sizeof s_chunk &&
+        nvs_get_blob(nvs, VOCAB_CACHE_KEY_QUEUE, s_chunk, &len) == ESP_OK)
+        decoded = vocab_grade_queue_decode(s_chunk, len, s_queue, VOCAB_GRADE_QUEUE_MAX,
+                                           &s_queue_dropped);
+    nvs_close(nvs);
+    s_queue_count = decoded < 0 ? 0 : (unsigned)decoded;
+}
+
+static bool queue_save(void) {
+    nvs_handle_t nvs;
+    if (nvs_open(VOCAB_CACHE_NS, NVS_READWRITE, &nvs) != ESP_OK) return false;
+    size_t len = vocab_grade_queue_encode(s_queue, s_queue_count, s_queue_dropped, s_chunk,
+                                          sizeof s_chunk);
+    bool ok = len && nvs_set_blob(nvs, VOCAB_CACHE_KEY_QUEUE, s_chunk, len) == ESP_OK &&
+              nvs_commit(nvs) == ESP_OK;
+    nvs_close(nvs);
+    return ok;
+}
+
+// Persist the local learning state and the retry queue in one commit so an
+// offline answer either shows up in both or in neither.
+static void cache_progress_save(const vocab_cache_meta_t *meta) {
+    nvs_handle_t nvs;
+    if (nvs_open(VOCAB_CACHE_NS, NVS_READWRITE, &nvs) != ESP_OK) return;
+    size_t len = vocab_cache_encode_states(meta, s_states, meta->count, s_chunk, sizeof s_chunk);
+    bool ok = len && nvs_set_blob(nvs, VOCAB_CACHE_KEY_STATE, s_chunk, len) == ESP_OK;
+    len = vocab_grade_queue_encode(s_queue, s_queue_count, s_queue_dropped, s_chunk,
+                                   sizeof s_chunk);
+    ok = ok && len && nvs_set_blob(nvs, VOCAB_CACHE_KEY_QUEUE, s_chunk, len) == ESP_OK;
+    if (ok && nvs_commit(nvs) != ESP_OK) ok = false;
+    nvs_close(nvs);
+    if (!ok) ESP_LOGW(TAG, "进度写入失败");
+}
+
+static void cache_seed_page(uint16_t offset, vocab_item_t *items, unsigned page) {
+    for (unsigned k = 0; k < page; ++k) {
+        uint16_t at = (uint16_t)(offset + k);
+        if (at >= VOCAB_CACHE_MAX_WORDS) break;
+        if (!(s_states[at] & VOCAB_CACHE_STATE_SEEDED))
+            vocab_cache_seed_state(&s_states[at], &items[k]);
+        items[k].pass_count = s_states[at] & VOCAB_CACHE_STATE_REPS;
+        if (s_states[at] & VOCAB_CACHE_STATE_PASSED) items[k].passed = true;
+    }
+}
+
+// Serve one cached page (25 words, page aligned) as the current day's queue.
+// source ONLINE is used right after a successful snapshot for page 0: the data
+// is the same frozen queue, so the extra /session round trip is not needed.
+static bool cache_serve(uint16_t offset, uint8_t source) {
+    vocab_cache_meta_t meta;
+    if (!cache_meta_load(&meta) || !meta.count || offset > meta.count) return false;
+    if (offset % VOCAB_CACHE_CHUNK_WORDS) return false;   // page-aligned only
+    unsigned page = meta.count > offset ? meta.count - offset : 0;
+    if (page > VOCAB_CACHE_CHUNK_WORDS) page = VOCAB_CACHE_CHUNK_WORDS;
+    vocab_item_t *items = page ? calloc(page, sizeof *items) : NULL;
+    if (page && !items) return false;
+    if (page) {
+        char key[3] = {'c', (char)('0' + offset / VOCAB_CACHE_CHUNK_WORDS), '\0'};
+        nvs_handle_t nvs;
+        if (nvs_open(VOCAB_CACHE_NS, NVS_READONLY, &nvs) != ESP_OK) {
+            free(items);
+            return false;
+        }
+        size_t len = 0;
+        bool ok = nvs_get_blob(nvs, key, NULL, &len) == ESP_OK && len <= sizeof s_chunk &&
+                  nvs_get_blob(nvs, key, s_chunk, &len) == ESP_OK;
+        nvs_close(nvs);
+        if (!ok || vocab_cache_chunk_decode(s_chunk, len, items, page) != (int)page) {
+            free(items);
+            return false;
+        }
+    }
+    bool cached = source == XZ_VOCAB_SOURCE_CACHE;
+    if (cached) {
+        if (!s_states_loaded) (void)cache_states_load(&meta);
+        cache_seed_page(offset, items, page);
+    }
+    s_source = source;
+    s_day_offset = 0;
+    s_offline_session = cached;
+    s_cache_stale = cache_day_stale(meta.date);
+    s_page_id_count = page;
+    for (unsigned k = 0; k < page; ++k) s_page_ids[k] = items[k].i;
+    uint16_t total = meta.total > meta.count ? meta.total : meta.count;
+    if (cached) total = meta.count;
+    uint16_t next = (uint16_t)(offset + page);
+    if (next > total) next = total;
+    post_ready(items, (uint16_t)page, total,
+               cached ? cache_offline_done(&meta) : meta.done, meta.date, offset, next, source,
+               cached && s_cache_stale, meta.count);
+    return true;
+}
+
+// One offline answer: apply the server-equal local rule, queue it for the
+// /grade/batch upload and persist progress. No network is touched here.
+static void offline_grade(uint16_t item, uint8_t q, bool familiar) {
+    vocab_cache_meta_t meta;
+    if (!cache_meta_load(&meta) || !meta.count) {
+        post_graded(item, false, 0, false, false, 0, 0);
+        return;
+    }
+    if (!s_states_loaded) (void)cache_states_load(&meta);
+    queue_load();
+    int slot = -1;
+    for (unsigned k = 0; k < s_page_id_count; ++k)
+        if (s_page_ids[k] == item) {
+            slot = (int)k;
+            break;
+        }
+    uint16_t at = (uint16_t)(s_page_at + slot);
+    if (slot < 0 || at >= meta.count) {
+        post_graded(item, false, 0, false, false, cache_offline_done(&meta), meta.count);
+        return;
+    }
+    bool recognised = q != 0;
+    vocab_cache_grade_result_t result =
+        vocab_cache_grade(&s_states[at], recognised, familiar);
+    if (!s_cache_stale) {                     // a stale cached day is view-only
+        vocab_grade_entry_t entry = {
+            .item = item,
+            .day_offset = 0,
+            .answer = (uint8_t)(familiar ? VOCAB_GRADE_ANSWER_FAMILIAR
+                                        : recognised ? VOCAB_GRADE_ANSWER_GOOD
+                                                     : VOCAB_GRADE_ANSWER_AGAIN)};
+        s_queue_count = vocab_grade_queue_append(s_queue, s_queue_count, &s_queue_dropped, &entry);
+        s_flush_needed = true;
+        cache_progress_save(&meta);
+    }
+    ESP_LOGI(TAG, "离线作答 i=%u q=%u fam=%d pass=%u passed=%d 队列=%u", item, (unsigned)q,
+             familiar, (unsigned)result.pass_count, result.passed, s_queue_count);
+    post_graded(item, true, result.pass_count, result.passed, result.need_repeat,
+                cache_offline_done(&meta), meta.count);
 }
 
 // ---- identity (default "nvs" partition) -----------------------------------
@@ -273,6 +573,15 @@ static esp_err_t http_event(esp_http_client_event_t *event) {
         }
         return ESP_OK;
     }
+    if (rx->snapshot) {
+        if (!vocab_snapshot_feed(rx->snapshot, event->data, (size_t)event->data_len,
+                                 snapshot_item, NULL)) {
+            rx->overflow = true;
+            return ESP_FAIL;             // aborts the transfer early
+        }
+        return ESP_OK;
+    }
+    if (!rx->body || !rx->cap) return ESP_OK;   // status-only response (batch upload)
     if (rx->len + (size_t)event->data_len >= rx->cap) {
         rx->overflow = true;
         return ESP_FAIL;
@@ -288,6 +597,7 @@ static void rx_reset(http_rx_t *rx) {
     rx->overflow = false;
     rx->location[0] = '\0';
     if (rx->filter) vocab_json_filter_init(rx->filter, rx->filter->out, rx->filter->cap);
+    if (rx->snapshot) snapshot_reset_attempt();
     else if (rx->body && rx->cap) rx->body[0] = '\0';
 }
 
@@ -350,7 +660,7 @@ static int http_attempt(const char *url, const char *post, int timeout_ms, bool 
 // status received, or the last transport error when every attempt failed.
 // A plain-HTTP 3xx (Cloudflare "Always Use HTTPS") skips the remaining HTTP
 // timeouts and jumps directly to the HTTPS attempts.
-static int vocab_request(const char *path, const char *post, http_rx_t *rx) {
+static int vocab_request(const char *path, const char *post, http_rx_t *rx, unsigned attempts) {
     vocab_attempt_t plan[VOCAB_ATTEMPT_COUNT];
     vocab_attempt_plan(plan);
     // A confirmed channel is tried first; the other scheme stays as fallback.
@@ -363,9 +673,10 @@ static int vocab_request(const char *path, const char *post, http_rx_t *rx) {
         unsigned tls[VOCAB_ATTEMPT_COUNT] = {2, 3, 0, 1};
         memcpy(order, tls, sizeof order);
     }
+    if (attempts > VOCAB_ATTEMPT_COUNT) attempts = VOCAB_ATTEMPT_COUNT;
     char url[192];
     int status = -1;
-    for (unsigned n = 0; n < VOCAB_ATTEMPT_COUNT; ++n) {
+    for (unsigned n = 0; n < attempts; ++n) {
         unsigned i = order[n];
         const char *base = plan[i].tls ? VOCAB_API_TLS : VOCAB_API_PLAIN;
         if (snprintf(url, sizeof url, "%s%s", base, path) >= (int)sizeof url) return -1;
@@ -379,7 +690,7 @@ static int vocab_request(const char *path, const char *post, http_rx_t *rx) {
                 // Cloudflare-style redirect to HTTPS: information, not an error.
                 // Log where it points and jump straight to the TLS attempts.
                 ESP_LOGW(TAG, "HTTP 被重定向到 %s", rx->location[0] ? rx->location : "(无 Location 头)");
-                while (n + 1 < VOCAB_ATTEMPT_COUNT && !plan[order[n + 1]].tls) ++n;
+                while (n + 1 < attempts && !plan[order[n + 1]].tls) ++n;
                 continue;
             }
             if (status >= 400)
@@ -419,6 +730,256 @@ static const char *json_string(const cJSON *root, const char *key) {
     return cJSON_IsString(item) && item->valuestring ? item->valuestring : NULL;
 }
 
+// ---- snapshot caching + offline upload ------------------------------------
+
+// Open the cache namespace for a new snapshot. The previous cache is not
+// touched yet: a request that fails before delivering data (server unreachable,
+// no route) must leave the old offline day intact. The replacement is erased
+// once the stream proves it really has an item (see snapshot_begin_replace).
+static nvs_handle_t cache_open_write(void) {
+    nvs_handle_t nvs;
+    if (nvs_open(VOCAB_CACHE_NS, NVS_READWRITE, &nvs) != ESP_OK) return 0;
+    return nvs;
+}
+
+// Erase the previous image (meta first, so an interrupted replacement can never
+// be mistaken for a complete cache) and keep the handle for the page blobs. The
+// answer retry queue is deliberately preserved.
+static bool snapshot_begin_replace(void) {
+    if (!s_sink.replaced) {
+        (void)nvs_erase_key(s_sink.nvs, VOCAB_CACHE_KEY_META);
+        (void)nvs_erase_key(s_sink.nvs, VOCAB_CACHE_KEY_STATE);
+        for (unsigned i = 0; i < VOCAB_CACHE_MAX_CHUNKS; ++i) {
+            char key[3] = {'c', (char)('0' + i), '\0'};
+            (void)nvs_erase_key(s_sink.nvs, key);
+        }
+        if (nvs_commit(s_sink.nvs) != ESP_OK) return false;
+        s_sink.replaced = true;
+        s_states_loaded = false;
+        memset(s_states, 0, sizeof s_states);
+    }
+    return true;
+}
+
+static bool cache_flush_chunk(void) {
+    if (!s_sink.nvs || !s_sink.chunk_len) return true;
+    char key[3] = {'c', (char)('0' + s_sink.chunk_index), '\0'};
+    if (nvs_set_blob(s_sink.nvs, key, s_chunk, s_sink.chunk_len) != ESP_OK) return false;
+    ++s_sink.chunk_index;
+    s_sink.chunk_items = 0;
+    s_sink.chunk_len = 0;
+    return true;
+}
+
+// One filtered item object from the streaming snapshot reader. The parsed
+// fields are compacted straight into the page blob, so a 100-word snapshot is
+// stored with one item-sized cJSON tree at a time.
+static bool snapshot_item(void *user, const char *json) {
+    (void)user;
+    cJSON *root = cJSON_Parse(json);
+    if (!root) {
+        s_sink.failed = true;
+        return false;
+    }
+    int id = json_int(root, "i", -1);
+    const char *word = id >= 0 ? json_string(root, "w") : NULL;
+    bool usable = word && word[0] && s_sink.total < VOCAB_CACHE_MAX_WORDS;
+    if (usable) {
+        vocab_item_t item;
+        memset(&item, 0, sizeof item);
+        item.i = (uint16_t)id;
+        vocab_ascii_copy(item.w, sizeof item.w, word);
+        vocab_utf8_copy(item.p, sizeof item.p, json_string(root, "p"), VOCAB_PHONETIC_BYTES - 1);
+        vocab_utf8_copy(item.t, sizeof item.t, json_string(root, "t"), VOCAB_GLOSS_BYTES - 1);
+        int passes = json_int(root, "pass_count", 0);
+        item.pass_count = (uint8_t)(passes < 0 ? 0 : passes > 3 ? 3 : passes);
+        item.passed = json_flag(root, "passed", false);
+        usable = item.w[0] != '\0';
+        if (usable && !snapshot_begin_replace()) {
+            cJSON_Delete(root);
+            s_sink.failed = true;
+            return false;
+        }
+        if (usable && !vocab_cache_chunk_append(s_chunk, &s_sink.chunk_len, sizeof s_chunk,
+                                                &s_sink.meta, &item)) {
+            cJSON_Delete(root);
+            s_sink.failed = true;
+            return false;
+        }
+        if (usable) ++s_sink.total;
+    }
+    cJSON_Delete(root);
+    if (!usable) return true;                 // contract: skip an unusable item
+    if (++s_sink.chunk_items >= VOCAB_CACHE_CHUNK_WORDS && !cache_flush_chunk()) {
+        s_sink.failed = true;
+        return false;
+    }
+    return true;
+}
+
+static void snapshot_reset_attempt(void) {
+    vocab_snapshot_init(&s_snapshot);
+    s_sink.chunk_index = 0;
+    s_sink.chunk_items = 0;
+    s_sink.chunk_len = 0;
+    s_sink.total = 0;
+    s_sink.failed = false;
+}
+
+// Fetch GET /session/snapshot and replace the offline cache. Caps are picked
+// from the real free NVS entries: the worst-case size of all 100 words is
+// reserved first, so a tight partition shortens gloss/phonetic bytes instead
+// of failing with a partial day. Returns 0 only when the cache was written and
+// page 0 was served from it; any other value is the last HTTP/transport code
+// (negative means the request never got a response).
+static int fetch_snapshot(void) {
+    static const struct {
+        uint8_t phonetic, gloss;
+    } caps[] = {{VOCAB_PHONETIC_BYTES - 1, 48}, {40, 32}, {32, 24}, {24, 16}};
+    enum { CAP_COUNT = sizeof caps / sizeof caps[0] };
+    nvs_stats_t stats;
+    unsigned budget = 0;                      // entries NVS can really give to data
+    if (nvs_get_stats("nvs", &stats) == ESP_OK)
+        budget = (unsigned)(stats.available_entries ? stats.available_entries
+                                                    : stats.free_entries);
+    unsigned level = 1;                       // unknown free space: stay compact
+    if (budget) {
+        level = CAP_COUNT - 1;
+        for (unsigned i = 0; i < CAP_COUNT; ++i) {
+            unsigned per_item = 3 + 1 + (VOCAB_WORD_BYTES - 1) + 1 + caps[i].phonetic + 1 +
+                                caps[i].gloss;
+            unsigned entries = (VOCAB_CACHE_MAX_WORDS * per_item + 31) / 32 + 16;
+            if (budget > entries) {
+                level = i;
+                break;
+            }
+        }
+    }
+    memset(&s_sink, 0, sizeof s_sink);
+    s_sink.phonetic_cap = caps[level].phonetic;
+    s_sink.gloss_cap = caps[level].gloss;
+    s_sink.meta.phonetic_cap = s_sink.phonetic_cap;
+    s_sink.meta.gloss_cap = s_sink.gloss_cap;
+    s_sink.nvs = cache_open_write();
+    if (!s_sink.nvs) {
+        ESP_LOGW(TAG, "缓存 NVS 失败");
+        return VOCAB_SNAPSHOT_LOCAL;
+    }
+    snapshot_reset_attempt();
+    char path[192];
+    int written = snprintf(path, sizeof path, "/session/snapshot?token=%s&v=0&fw=%s", s_token,
+                           esp_app_get_description()->version);
+    http_rx_t rx = {.snapshot = &s_snapshot};
+    // With a cached day in hand a transport failure falls back to offline study,
+    // so do not spend the full four-attempt (two HTTP + two HTTPS) plan on it.
+    unsigned attempts = cache_available() ? 2 : VOCAB_ATTEMPT_COUNT;
+    int status = written < (int)sizeof path ? vocab_request(path, NULL, &rx, attempts) : -1;
+    bool complete = vocab_snapshot_complete(&s_snapshot);
+    vocab_cache_meta_t meta = s_sink.meta;
+    bool ok = status == 200 && complete && !s_sink.failed && s_sink.total > 0;
+    if (ok) {
+        cJSON *root = cJSON_Parse(vocab_snapshot_envelope(&s_snapshot));
+        if (!root) {
+            ok = false;
+        } else {
+            ok = json_flag(root, "ok", true);
+            if (ok) {
+                int total = json_int(root, "total", (int)s_sink.total);
+                int done = json_int(root, "done", 0);
+                meta.truncated = json_flag(root, "truncated", false) || total > (int)s_sink.total;
+                vocab_ascii_copy(meta.date, sizeof meta.date, json_string(root, "date"));
+                vocab_ascii_copy(meta.version, sizeof meta.version, json_string(root, "version"));
+                meta.done = (uint16_t)(done < 0 ? 0 : done > 0xFFFF ? 0xFFFF : done);
+                meta.total = (uint16_t)(total < (int)s_sink.total
+                                            ? s_sink.total
+                                            : total > 0xFFFF ? 0xFFFF : total);
+            }
+            cJSON_Delete(root);
+        }
+    }
+    if (ok && !cache_flush_chunk()) {
+        ESP_LOGW(TAG, "缓存页写入失败");
+        ok = false;
+    }
+    if (ok) {
+        meta.count = (uint16_t)s_sink.total;
+        meta.chunks = (uint8_t)s_sink.chunk_index;
+        size_t len = vocab_cache_encode_meta(&meta, s_chunk, sizeof s_chunk);
+        ok = len && nvs_set_blob(s_sink.nvs, VOCAB_CACHE_KEY_META, s_chunk, len) == ESP_OK &&
+             nvs_commit(s_sink.nvs) == ESP_OK;
+        if (!ok) ESP_LOGW(TAG, "缓存元数据失败");
+    }
+    if (s_sink.nvs) nvs_close(s_sink.nvs);
+    s_sink.nvs = 0;
+    if (!ok) {
+        // A failed refresh only destroys the stored day when the stream had
+        // already started replacing it; a plain transport failure leaves the
+        // previous offline cache usable.
+        if (s_sink.replaced) cache_erase();
+        ESP_LOGW(TAG, "snapshot 失败 %d c=%d n=%u r=%d", status, complete, s_sink.total,
+                 s_sink.replaced);
+        // A negative status is a transport failure; anything else means the
+        // network is fine and the old paged /session request can take over.
+        return status > 0 ? status : (status == 200 ? VOCAB_SNAPSHOT_LOCAL : status);
+    }
+    cache_nvs_stats("snapshot");
+    ESP_LOGI(TAG, "缓存 %u 词 date=%s ver=%s done=%u total=%u trunc=%d caps=%u/%u", meta.count,
+             meta.date, meta.version, meta.done, meta.total, meta.truncated, meta.phonetic_cap,
+             meta.gloss_cap);
+    return cache_serve(0, XZ_VOCAB_SOURCE_ONLINE) ? 0 : VOCAB_SNAPSHOT_LOCAL;
+}
+
+// Upload at most one /grade/batch request of the offline retry queue. HTTP 200
+// accepts the batch (the server is idempotent per answer); a 4xx means the
+// answers can never be accepted and they are discarded instead of retrying
+// forever; transport/5xx failures keep the queue for the next attempt.
+static bool flush_queue_once(void) {
+    queue_load();
+    if (!s_queue_count || !xz_wifi_online()) return false;
+    unsigned n = s_queue_count < VOCAB_BATCH_ITEMS ? s_queue_count : VOCAB_BATCH_ITEMS;
+    uint8_t day = s_queue[0].day_offset;
+    unsigned take = 0;
+    while (take < n && s_queue[take].day_offset == day) ++take;
+    char request[768];
+    int written = snprintf(request, sizeof request, "{\"token\":\"%s\",\"items\":[", s_token);
+    if (written < 0 || written >= (int)sizeof request) return false;
+    size_t len = (size_t)written;
+    for (unsigned i = 0; i < take; ++i) {
+        int w = snprintf(request + len, sizeof request - len, "%s{\"i\":%u,\"q\":%u,\"a\":\"%s\"}",
+                         i ? "," : "", (unsigned)s_queue[i].item,
+                         (unsigned)vocab_grade_q(s_queue[i].answer),
+                         vocab_grade_action(s_queue[i].answer));
+        if (w < 0 || len + (size_t)w >= sizeof request) return false;
+        len += (size_t)w;
+    }
+    if (len + 3 > sizeof request) return false;
+    memcpy(request + len, "]}", 3);
+    char path[40];
+    (void)vocab_batch_path(path, sizeof path, day != 0);
+    http_rx_t rx = {0};                       // status only: the body is not needed
+    int status = vocab_request(path, request, &rx, 1);
+    if (status == 401 || status == 403) {
+        ESP_LOGW(TAG, "补传待配对 %d 保留 %u", status, s_queue_count);
+        return false;
+    }
+    bool accept = status == 200 || (status >= 400 && status < 500);
+    if (!accept) {
+        ESP_LOGW(TAG, "补传失败 %d 保留 %u", status, s_queue_count);
+        return false;
+    }
+    vocab_grade_queue_remove(s_queue, &s_queue_count, take);
+    (void)queue_save();
+    if (status != 200) ESP_LOGW(TAG, "补传被拒 %d 丢弃 %u", status, take);
+    ESP_LOGI(TAG, "补传 %u 条 status=%d 剩余=%u 累计丢弃=%u", take, status, s_queue_count,
+             s_queue_dropped);
+    return true;
+}
+
+static void flush_queue(unsigned batches) {
+    for (unsigned i = 0; i < batches; ++i)
+        if (!flush_queue_once() || !s_queue_count) break;
+}
+
 // ---- requests -------------------------------------------------------------
 
 static bool register_device(void) {
@@ -434,7 +995,7 @@ static bool register_device(void) {
              esp_app_get_description()->version);
     char body[VOCAB_RAW_BODY_CAP];
     http_rx_t rx = {.body = body, .cap = sizeof body};
-    int status = vocab_request("/device", request, &rx);
+    int status = vocab_request("/device", request, &rx, VOCAB_ATTEMPT_COUNT);
     if (status != 200) {
         s_last_error = vocab_error_for(status);
         ESP_LOGW(TAG, "设备注册失败 HTTP %d", status);
@@ -583,11 +1144,15 @@ static void fetch_session(uint16_t offset) {
     }
     vocab_json_filter_t filter;
     vocab_json_filter_init(&filter, body, VOCAB_JSON_FILTER_CAP);
-    char path[128];
-    snprintf(path, sizeof path, "/session?token=%s&offset=%u&limit=%u", s_token,
-             (unsigned)offset, (unsigned)XZ_VOCAB_PAGE_LIMIT);
+    char path[160];
+    if (!vocab_session_path(path, sizeof path, s_token, offset, XZ_VOCAB_PAGE_LIMIT,
+                            s_day_offset != 0)) {
+        free(body);
+        post_error(VOCAB_ERROR_SERVICE);
+        return;
+    }
     http_rx_t rx = {.filter = &filter};
-    int status = vocab_request(path, NULL, &rx);
+    int status = vocab_request(path, NULL, &rx, VOCAB_ATTEMPT_COUNT);
     bool complete = vocab_json_filter_complete(&filter);
     if (status == 401 || status == 403) {
         free(body);
@@ -626,7 +1191,8 @@ static void fetch_session(uint16_t offset) {
     }
     ESP_LOGI(TAG, "取词成功 offset=%u 本页 %u 词，已学 %u/%u，下一页 offset=%u", page_at, count,
              done, total, next);
-    post_ready(items, count, total, done, date, page_at, next);
+    post_ready(items, count, total, done, date, page_at, next,
+               s_day_offset ? XZ_VOCAB_SOURCE_TOMORROW : XZ_VOCAB_SOURCE_ONLINE, false, 0);
 }
 
 // The two-stage answer. The server derives the final rating from q + a:
@@ -636,6 +1202,12 @@ static void fetch_session(uint16_t offset) {
 // Every outcome is reported as a GRADED event (ok=false included) so the page's
 // pending-answer counter always drains.
 static void submit_grade(uint16_t item, uint8_t q, bool familiar) {
+    // Offline day: never touch the network. The local rule computes the answer
+    // result and the queue keeps it for the /grade/batch upload on reconnect.
+    if (s_source == XZ_VOCAB_SOURCE_CACHE && s_day_offset == 0) {
+        offline_grade(item, q, familiar);
+        return;
+    }
     identity_load();
     if (!s_token[0]) {
         ESP_LOGW(TAG, "无 token，无法提交作答 i=%u", item);
@@ -645,11 +1217,14 @@ static void submit_grade(uint16_t item, uint8_t q, bool familiar) {
     char request[176];
     snprintf(request, sizeof request, "{\"token\":\"%s\",\"i\":%u,\"q\":%u,\"a\":\"%s\"}",
              s_token, (unsigned)item, (unsigned)q, familiar ? "familiar" : "next");
+    // Tomorrow's plan is graded with day_offset=1; today keeps the old request.
+    char path[40];
+    (void)vocab_grade_path(path, sizeof path, s_day_offset != 0);
     // The attempt plan already retries both schemes, so no extra outer retry is
     // needed. A 4xx is the server rejecting the answer and is not retried.
     char body[VOCAB_RAW_BODY_CAP];
     http_rx_t rx = {.body = body, .cap = sizeof body};
-    int status = vocab_request("/grade", request, &rx);
+    int status = vocab_request(path, request, &rx, VOCAB_ATTEMPT_COUNT);
     if (status == 200) {
         cJSON *root = cJSON_Parse(body);
         if (!root) {
@@ -689,6 +1264,9 @@ static void submit_grade(uint16_t item, uint8_t q, bool familiar) {
 
 // ---- worker ---------------------------------------------------------------
 
+// First page of today's queue. When online the 100-word snapshot is cached
+// first and page 0 is served from it (no second round trip); when the snapshot
+// fails, the old paged /session flow is used unchanged.
 static void worker_fetch(uint16_t offset) {
     identity_load();
     if (!s_token[0]) {
@@ -703,8 +1281,56 @@ static void worker_fetch(uint16_t offset) {
         post_pairing();
         return;
     }
+    s_day_offset = 0;
+    s_source = XZ_VOCAB_SOURCE_ONLINE;
+    s_offline_session = false;
     s_request_offset = offset;
+    if (offset == 0) {
+        // Upload what was answered offline before refreshing the snapshot, so
+        // the fresh cache already contains those answers. Empty queue: no
+        // request and no delay. A failure only keeps the queue for the idle
+        // retry / next visit and does not block the page.
+        flush_queue(VOCAB_FLUSH_BATCHES);
+        s_flush_needed = s_queue_count > 0;
+        int cached = fetch_snapshot();
+        if (cached == 0) return;         // page 0 already served from the cache
+        if (cached < 0 && cached != VOCAB_SNAPSHOT_LOCAL) {
+            // Transport-level failure: the link is gone, so do not spend a
+            // second full /session timeout plan. Study offline if possible.
+            if (cache_serve(0, XZ_VOCAB_SOURCE_CACHE)) {
+                ESP_LOGW(TAG, "改用离线缓存");
+                return;
+            }
+            post_error(VOCAB_ERROR_NETWORK);
+            return;
+        }
+        // HTTP error (e.g. the endpoint is not deployed yet) or a local cache
+        // write problem: keep the old paged /session path.
+    }
     fetch_session(offset);
+}
+
+// Tomorrow's plan (GET /session?day_offset=1). Never frozen, never cached: the
+// page asks for it only from the completion screen and only while online.
+static void worker_next_day(void) {
+    identity_load();
+    if (!s_token[0]) {
+        if (!register_device()) {
+            post_error(s_last_error);
+            return;
+        }
+        post_pairing();
+        return;
+    }
+    if (s_pair_pending) {
+        post_pairing();
+        return;
+    }
+    s_day_offset = 1;
+    s_source = XZ_VOCAB_SOURCE_TOMORROW;
+    s_offline_session = false;
+    s_request_offset = 0;
+    fetch_session(0);
 }
 
 static void worker_continue(void) {
@@ -717,8 +1343,29 @@ static void worker_continue(void) {
         s_pair_pending = false;
         (void)identity_save();
     }
-    s_request_offset = 0;
-    fetch_session(0);
+    worker_fetch(0);
+}
+
+// One attempt of a fetch command. Today's commands fall back to the local cache
+// only when no request succeeds; tomorrow always needs the network.
+static void fetch_attempt(uint8_t kind, uint16_t offset) {
+    if (kind == CMD_CONTINUE) {
+        worker_continue();
+        return;
+    }
+    if (kind == CMD_NEXT_DAY) {
+        worker_next_day();
+        return;
+    }
+    if (s_day_offset == 1) {             // tomorrow paging / retry
+        fetch_session(offset);
+        return;
+    }
+    if (s_offline_session) {
+        if (!cache_serve(offset, XZ_VOCAB_SOURCE_CACHE)) post_error(VOCAB_ERROR_NETWORK);
+        return;
+    }
+    worker_fetch(offset);
 }
 
 static void run_fetch_command(uint8_t kind) {
@@ -729,13 +1376,22 @@ static void run_fetch_command(uint8_t kind) {
     uint16_t offset = 0;
     if (kind == CMD_NEXT_PAGE) offset = s_page_next;
     else if (kind == CMD_RETRY) offset = s_request_offset;
-    if (kind == CMD_CONTINUE) worker_continue();
-    else worker_fetch(offset);
+    bool today = kind != CMD_NEXT_DAY;
+    // No Wi-Fi at all: skip the multi-second HTTP/TLS timeout plan and serve
+    // the cache immediately. Without a cache the normal error path still runs.
+    if (today && !xz_wifi_online() && cache_serve(offset, XZ_VOCAB_SOURCE_CACHE)) {
+        s_defer_network_error = false;
+        if (atomic_load(&s_cancelled)) atomic_store(&s_retire, true);
+        return;
+    }
+    s_request_offset = offset;
+    fetch_attempt(kind, offset);
     s_defer_network_error = false;
     // One internal retry for a *complete* network-class failure. A request that
     // already produced a pairing code / word queue is never retried: the enum
     // value 0 is NETWORK, hence the explicit "valid" and "request_ok" flags.
-    if (s_deferred_error_valid && !s_request_ok && !atomic_load(&s_cancelled)) {
+    if (s_deferred_error_valid && !s_request_ok && !atomic_load(&s_cancelled) &&
+        !(today && cache_available())) {
         s_deferred_error_valid = false;
         ESP_LOGW(TAG, "网络失败，%u ms 后自动重试一次", (unsigned)VOCAB_RETRY_DELAY_MS);
         vTaskDelay(pdMS_TO_TICKS(VOCAB_RETRY_DELAY_MS));
@@ -743,9 +1399,7 @@ static void run_fetch_command(uint8_t kind) {
             vocab_wait_network();
             s_request_ok = false;
             s_defer_network_error = true;
-            // Same page: CMD_NEXT_PAGE/CMD_RETRY offsets are still in the state.
-            if (kind == CMD_CONTINUE) worker_continue();
-            else worker_fetch(offset);
+            fetch_attempt(kind, offset);
             s_defer_network_error = false;
         }
     }
@@ -753,7 +1407,13 @@ static void run_fetch_command(uint8_t kind) {
     if (s_deferred_error_valid) {
         uint8_t error = s_deferred_error;
         s_deferred_error_valid = false;
-        post_error(error);
+        // Requests failed but the day is cached: study offline instead of
+        // failing the page. Only a really empty cache shows the network error.
+        if (today && cache_serve(offset, XZ_VOCAB_SOURCE_CACHE)) {
+            ESP_LOGW(TAG, "取词失败，用缓存");
+        } else {
+            post_error(error);
+        }
     }
     if (atomic_load(&s_cancelled)) atomic_store(&s_retire, true);
 }
@@ -776,6 +1436,16 @@ static void vocab_task(void *arg) {
         }
         if (xQueueReceive(s_ctrl, &command, 0) == pdTRUE) {
             if (command.kind == CMD_STOP) continue;
+            if (command.kind == CMD_FLUSH) {
+                // One last best-effort upload of the offline answer queue. Runs
+                // even after cancel(): the page is gone, the answers are not.
+                atomic_store(&s_busy, true);
+                vocab_wait_network();
+                flush_queue(VOCAB_FLUSH_BATCHES);
+                atomic_store(&s_busy, false);
+                if (atomic_load(&s_cancelled)) atomic_store(&s_retire, true);
+                continue;
+            }
             if (atomic_load(&s_cancelled)) continue;
             atomic_store(&s_busy, true);
             run_fetch_command(command.kind);
@@ -788,6 +1458,16 @@ static void vocab_task(void *arg) {
             atomic_store(&s_busy, false);
             if (atomic_load(&s_cancelled)) atomic_store(&s_retire, true);
             continue;
+        }
+        // Idle slot: upload offline answers one batch at a time. The page never
+        // waits for this; a batch that still has entries in flight is retried on
+        // the next idle period.
+        if (s_flush_needed && !atomic_load(&s_cancelled)) {
+            s_flush_needed = false;
+            atomic_store(&s_busy, true);
+            bool more = flush_queue_once() && s_queue_count > 0;
+            atomic_store(&s_busy, false);
+            if (more) s_flush_needed = true;
         }
     }
 }
@@ -839,6 +1519,13 @@ bool xz_vocab_next_page(void) {
 
 bool xz_vocab_retry(void) { return vocab_send_command(CMD_RETRY); }
 
+bool xz_vocab_next_day(void) {
+    // Tomorrow's plan is never cached; without Wi-Fi the page shows 需要联网
+    // instead of starting a request that can only time out.
+    if (!xz_wifi_online()) return false;
+    return vocab_send_command(CMD_NEXT_DAY);
+}
+
 bool xz_vocab_grade(uint16_t item, uint8_t q, bool familiar) {
     if (!s_task || !s_grades) return false;
     vocab_grade_cmd_t command = {.item = item, .q = q, .familiar = familiar};
@@ -861,8 +1548,11 @@ void xz_vocab_cancel(void) {
     // Ask the worker to retire as soon as it is idle (no-op if absent). If a
     // request is in flight it finishes, then the own-loop retire check frees the
     // task stack; the STOP command wakes an idle worker blocked in the queue.
+    // FLUSH is queued first so offline answers get one last upload attempt.
     atomic_store(&s_retire, true);
     if (s_ctrl) {
+        vocab_cmd_t flush = {.kind = CMD_FLUSH};
+        (void)xQueueSend(s_ctrl, &flush, 0);
         vocab_cmd_t stop = {.kind = CMD_STOP};
         (void)xQueueSend(s_ctrl, &stop, 0);
     }

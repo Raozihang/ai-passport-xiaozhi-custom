@@ -54,6 +54,14 @@ void vocab_attempt_plan(vocab_attempt_t plan[VOCAB_ATTEMPT_COUNT]);
 // "aa:bb:cc:dd:ee:ff" (17 chars + NUL). Uses the factory base MAC.
 void vocab_mac_string(const uint8_t mac[6], char out[18]);
 
+// Exact API request paths, so the native tests pin the contract (including the
+// day_offset=1 variant used for tomorrow's plan) instead of only the firmware.
+// Return the path length, or 0 when the output buffer is too small.
+size_t vocab_session_path(char *out, size_t cap, const char *token, unsigned offset,
+                          unsigned limit, bool tomorrow);
+size_t vocab_grade_path(char *out, size_t cap, bool tomorrow);
+size_t vocab_batch_path(char *out, size_t cap, bool tomorrow);
+
 // The /device token is URL-safe text: [A-Za-z0-9_-], length 8..64. Current
 // servers issue 48-char hex but older ones issued 43-char base64url, so both
 // formats must be accepted; anything else is rejected before it reaches a URL.
@@ -119,3 +127,40 @@ bool vocab_json_items_next(vocab_json_items_t *items, char *out, size_t cap);
 // Copy json with the contents of the top-level "items" array removed
 // ("items":[]), so the small envelope can be cJSON-parsed on its own.
 bool vocab_json_envelope(const char *json, char *out, size_t cap);
+
+// ---- streaming snapshot reader --------------------------------------------
+// GET /session/snapshot returns up to 100 words including the se/sz example
+// sentences: buffering that body would be a 10-20 KiB transient allocation with
+// TLS still up, which a C3 without PSRAM should not need. This splitter instead
+// consumes the body incrementally while HTTP delivers it. It rebuilds a small,
+// valid envelope JSON ("items" replaced by an empty array) and pushes every item
+// object, with its se/sz pairs already removed, to a callback. Item JSON is
+// bounded by VOCAB_SNAPSHOT_ITEM_JSON_CAP; a snapshot whose single item or
+// envelope exceeds either cap fails closed and the caller can fall back to the
+// paged /session fetch.
+#define VOCAB_SNAPSHOT_ENVELOPE_CAP 512
+#define VOCAB_SNAPSHOT_ITEM_JSON_CAP 384
+typedef bool (*vocab_snapshot_item_fn)(void *user, const char *json);
+typedef struct {
+    char envelope[VOCAB_SNAPSHOT_ENVELOPE_CAP];
+    size_t envelope_len;
+    vocab_json_filter_t filter;         // per-item se/sz filter, output in item[]
+    char item[VOCAB_SNAPSHOT_ITEM_JSON_CAP];
+    uint8_t depth;                      // envelope container depth (top object = 1)
+    uint8_t item_depth;                 // braces open in the item being captured
+    bool in_items, saw_items, in_string, esc, failed;
+    unsigned count;
+    vocab_snapshot_item_fn on_item;
+    void *on_user;
+} vocab_snapshot_t;
+
+void vocab_snapshot_init(vocab_snapshot_t *snapshot);
+// Feed one HTTP data chunk. Returns false after any contract violation, cap
+// overflow, or false return from on_item (the caller aborts the transfer then).
+bool vocab_snapshot_feed(vocab_snapshot_t *snapshot, const void *data, size_t len,
+                         vocab_snapshot_item_fn on_item, void *user);
+bool vocab_snapshot_complete(const vocab_snapshot_t *snapshot);
+unsigned vocab_snapshot_count(const vocab_snapshot_t *snapshot);
+// Valid JSON envelope with an empty "items" array (for cJSON), or "" before the
+// first byte has been consumed.
+const char *vocab_snapshot_envelope(const vocab_snapshot_t *snapshot);

@@ -72,7 +72,8 @@ bool ui_card_is_active(void) { return fake_card_active; }
 static bool fake_vocab_active;
 static unsigned vocab_opens, vocab_closes, vocab_fetches, vocab_continues, vocab_cancels;
 static unsigned vocab_next_pages, vocab_retries, vocab_page_loads, vocab_results;
-static unsigned vocab_grade_drops;
+static unsigned vocab_grade_drops, vocab_next_days, vocab_needs_network;
+static bool vocab_next_day_fails;
 static ui_vocab_result_t fake_vocab_result;
 static ui_vocab_grade_t fake_vocab_grade_result;
 static ui_vocab_grade_t applied_vocab_grade;
@@ -91,8 +92,10 @@ void ui_vocab_show_loading(void) {}
 void ui_vocab_show_pairing(const char *code) { assert(lock_depth()); (void)code; }
 ui_vocab_result_t ui_vocab_show_items(vocab_item_t *items, uint16_t count, uint16_t total,
                                       uint16_t done, const char *date, uint16_t offset,
-                                      uint16_t next_offset) {
+                                      uint16_t next_offset, uint8_t source, bool cache_stale,
+                                      uint16_t cached_count) {
     assert(lock_depth()); (void)total; (void)done; (void)date; (void)offset; (void)next_offset;
+    (void)source; (void)cache_stale; (void)cached_count;
     assert(count == 1);
     vocab_shown_items = items;
     ++vocab_page_loads;
@@ -101,6 +104,7 @@ ui_vocab_result_t ui_vocab_show_items(vocab_item_t *items, uint16_t count, uint1
     return result;
 }
 void ui_vocab_show_error(uint8_t error) { assert(lock_depth()); (void)error; }
+void ui_vocab_show_needs_network(void) { assert(lock_depth()); ++vocab_needs_network; }
 ui_vocab_result_t ui_vocab_grade_result(const ui_vocab_grade_t *grade) {
     assert(lock_depth());
     applied_vocab_grade = *grade;
@@ -120,6 +124,7 @@ bool xz_vocab_fetch(void) { assert(lock_depth()); ++vocab_fetches; return true; 
 bool xz_vocab_continue(void) { assert(lock_depth()); ++vocab_continues; return true; }
 bool xz_vocab_next_page(void) { assert(lock_depth()); ++vocab_next_pages; return true; }
 bool xz_vocab_retry(void) { assert(lock_depth()); ++vocab_retries; return true; }
+bool xz_vocab_next_day(void) { assert(lock_depth()); ++vocab_next_days; return !vocab_next_day_fails; }
 bool xz_vocab_grade(uint16_t item, uint8_t q, bool familiar) {
     assert(lock_depth() && vocab_grades < 8);
     vocab_grade_item[vocab_grades] = item; vocab_grade_value[vocab_grades] = q;
@@ -791,6 +796,16 @@ static void vocab_overlay_navigation(void) {
     fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_CONTINUE};
     key(fake_ms+1080, 2, HAL_BTN_PRESS); key(fake_ms+1140, 2, HAL_BTN_RELEASE);
     assert(vocab_continues==1);
+    // Completion page UP asks for tomorrow's plan; when the client says the
+    // network is down the page keeps the completion screen and shows 需要联网
+    // instead of a request error.
+    fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_NEXT_DAY};
+    key(fake_ms+1180, 0, HAL_BTN_PRESS);
+    assert(vocab_next_days==1 && vocab_needs_network==0);
+    vocab_next_day_fails = true;
+    key(fake_ms+1220, 0, HAL_BTN_PRESS);
+    assert(vocab_next_days==2 && vocab_needs_network==1);
+    vocab_next_day_fails = false;
     // Long confirm exits the page and cancels in-flight results (never grades).
     fake_vocab_result = (ui_vocab_result_t){.action=UI_VOCAB_EXIT};
     unsigned grades_before_exit = vocab_grades;

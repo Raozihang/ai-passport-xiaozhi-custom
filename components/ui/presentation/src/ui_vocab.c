@@ -52,6 +52,7 @@ static lv_font_t s_phonetic_font;
 
 static const char *const HINT_BLIND = "上键 认识 · 下键 不认识";
 static const char *const HINT_REVEAL = "上键 太熟悉了 · 下键 下一个";
+static const char *const HINT_DONE = "上键 背明天 · 下键 结束\n长按确定退出";
 
 static struct {
     bool active;
@@ -71,6 +72,10 @@ static struct {
     uint8_t q;                           // blind answer: 1 = 认识, 0 = 不认识
     uint8_t outstanding;                 // submitted answers without a /grade result
     bool settling;                       // page body done; waiting for those results
+    uint8_t source;                      // ui_vocab_source_t of the current page
+    bool cache_stale;                    // cache replay: cached day is not today
+    uint16_t cached_count;               // cache replay: words held by the cache
+    char cache_date[12];                 // cache replay: cached "YYYY-MM-DD"
 } S;
 
 static void screen_loaded(lv_event_t *event) {
@@ -119,6 +124,12 @@ static void show_loading(void) {
     S.state = UI_VOCAB_LOADING;
 }
 
+// "YYYY-MM-DD" -> "MM-DD" for the compact stale-cache marker; a short/absent
+// date is shown unchanged instead of pointing past the buffer.
+static const char *cache_day_short(void) {
+    return strlen(S.cache_date) >= 10 ? S.cache_date + 5 : S.cache_date;
+}
+
 static void show_done(void) {
     if (!S.active) return;
     reset_word_style();
@@ -131,15 +142,37 @@ static void show_done(void) {
     set_visible(S.word, true);
     lv_obj_set_style_text_font(S.word, &ui_font_title, 0);
     lv_obj_set_style_text_color(S.word, lv_color_hex(XZ_UI_ACCENT), 0);
-    lv_label_set_text(S.word, "今日完成");
     lv_label_set_text_fmt(S.progress, "%u/%u", S.total, S.total);
-    lv_label_set_text_fmt(S.message, "已学 %u / 共 %u", S.learned, S.total);
-    lv_label_set_text(S.hint, "任意键返回");
+    if (S.source == UI_VOCAB_SOURCE_TOMORROW) {
+        lv_label_set_text(S.word, "明天完成");
+        lv_label_set_text_fmt(S.message, "明天 · 已过关 %u / %u", S.learned, S.total);
+    } else {
+        lv_label_set_text(S.word, "今日完成");
+        if (S.source == UI_VOCAB_SOURCE_CACHE) {
+            if (S.cache_stale)
+                lv_label_set_text_fmt(S.message, "缓存为 %s · 已学 %u / %u", cache_day_short(),
+                                      S.learned, S.total);
+            else
+                lv_label_set_text_fmt(S.message, "离线 · 已学 %u / 共 %u", S.learned, S.total);
+        } else {
+            lv_label_set_text_fmt(S.message, "已学 %u / 共 %u", S.learned, S.total);
+        }
+    }
+    lv_label_set_text(S.hint, HINT_DONE);
     S.state = UI_VOCAB_DONE;
 }
 
 static void set_status(void) {
-    lv_label_set_text_fmt(S.status, "已学 %u", (unsigned)S.learned);
+    if (S.source == UI_VOCAB_SOURCE_TOMORROW) {
+        lv_label_set_text_fmt(S.status, "明天 · 已过关 %u/%u", S.learned, S.total);
+    } else if (S.source == UI_VOCAB_SOURCE_CACHE) {
+        if (S.cache_stale)
+            lv_label_set_text_fmt(S.status, "缓存为 %s", cache_day_short());
+        else
+            lv_label_set_text_fmt(S.status, "离线 · 缓存%u词", S.cached_count);
+    } else {
+        lv_label_set_text_fmt(S.status, "已学 %u", S.learned);
+    }
 }
 
 static void show_word(void) {
@@ -285,10 +318,20 @@ void ui_vocab_show_error(uint8_t error) {
     S.state = UI_VOCAB_ERROR;
 }
 
+void ui_vocab_show_needs_network(void) {
+    if (!S.active) return;
+    // Only reachable from the completion page's UP action: restore that page
+    // (the UP already switched it to loading) and show the notice instead of a
+    // request error, because tomorrow's plan is never available offline.
+    show_done();
+    lv_obj_set_style_text_color(S.message, lv_color_hex(XZ_UI_ACCENT), 0);
+    lv_label_set_text(S.message, "需要联网");
+}
+
 ui_vocab_result_t ui_vocab_show_items(vocab_item_t *items, uint16_t count, uint16_t total,
                                       uint16_t done, const char *date, uint16_t offset,
-                                      uint16_t next_offset) {
-    (void)date;
+                                      uint16_t next_offset, uint8_t source, bool cache_stale,
+                                      uint16_t cached_count) {
     ui_vocab_result_t result = {.action = UI_VOCAB_NONE};
     if (!S.active) {
         free(items);
@@ -308,6 +351,16 @@ ui_vocab_result_t ui_vocab_show_items(vocab_item_t *items, uint16_t count, uint1
     S.settling = false;
     S.revealed = false;
     S.q = 0;
+    S.source = source;
+    S.cache_stale = cache_stale;
+    S.cached_count = cached_count;
+    S.cache_date[0] = '\0';
+    if (date) {
+        size_t n = strlen(date);
+        if (n >= sizeof S.cache_date) n = sizeof S.cache_date - 1;
+        memcpy(S.cache_date, date, n);
+        S.cache_date[n] = '\0';
+    }
     memset(S.passes, 0, sizeof S.passes);
     memset(S.repeats, 0, sizeof S.repeats);
     if (S.total < (unsigned)offset + page_count) S.total = (uint16_t)(offset + page_count);
@@ -463,7 +516,15 @@ ui_vocab_result_t ui_vocab_key(ui_play_key_t key) {
         if (key == UI_PLAY_BACK) return exit_page();
         return none;
     case UI_VOCAB_DONE:
-        return exit_page();              // any key returns to the menu
+        // UP loads tomorrow's plan, DOWN ends, long-OK still exits; short OK is
+        // ignored so the completion screen is not dismissed by an accidental tap.
+        if (key == UI_PLAY_UP) {
+            ui_vocab_result_t result = {.action = UI_VOCAB_NEXT_DAY};
+            show_loading();
+            return result;
+        }
+        if (key == UI_PLAY_DOWN || key == UI_PLAY_BACK) return exit_page();
+        return none;
     case UI_VOCAB_ERROR:
         if (key == UI_PLAY_OK) {
             ui_vocab_result_t result = {.action = UI_VOCAB_RETRY};

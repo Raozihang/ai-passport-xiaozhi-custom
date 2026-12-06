@@ -20,6 +20,6 @@ idf_component_register(
          "src/play_runtime.c"
          "src/avatar_pack.c"
          "src/profile_bcast.c" "src/profile_batch_bcast.c"
-         "src/vocab_wire.c"
+         "src/vocab_wire.c" "src/vocab_cache.c"
     INCLUDE_DIRS "include"
     REQUIRES ports json)

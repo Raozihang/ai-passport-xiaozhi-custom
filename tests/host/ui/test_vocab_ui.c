@@ -18,6 +18,7 @@
 
 static const char *const HINT_BLIND = "上键 认识 · 下键 不认识";
 static const char *const HINT_REVEAL = "上键 太熟悉了 · 下键 下一个";
+static const char *const HINT_DONE = "上键 背明天 · 下键 结束\n长按确定退出";
 
 // Every non-ASCII code point the shipped cet46 word list uses in its "p"
 // (phonetic) field: 22 IPA letters plus the full-width semicolon / left quote /
@@ -35,6 +36,16 @@ static const uint32_t PHONETIC_CODEPOINTS[] = {
 static void check_glyph(const lv_font_t *font, uint32_t code) {
     lv_font_glyph_dsc_t dsc;
     assert(lv_font_get_glyph_dsc(font, &dsc, code, 0));
+}
+
+// The real display chain is fast face -> LVGL fallback; a marker may legitimately
+// come from the fallback, but it must resolve somewhere.
+static void check_chain_glyph(const lv_font_t *font, uint32_t code) {
+    for (unsigned depth = 0; font && depth < 4; ++depth, font = font->fallback) {
+        lv_font_glyph_dsc_t dsc;
+        if (lv_font_get_glyph_dsc(font, &dsc, code, 0)) return;
+    }
+    assert(0);
 }
 
 static unsigned object_count(lv_obj_t *object) {
@@ -104,6 +115,16 @@ static vocab_item_t *make_words(unsigned count, uint16_t first_id) {
         snprintf(items[i].t, sizeof items[i].t, "gloss%u", i);
     }
     return items;
+}
+
+// Most existing checks are the live online queue; this wrapper keeps the extra
+// source arguments out of the way. Dedicated offline/tomorrow checks call
+// ui_vocab_show_items() directly with their own source.
+static ui_vocab_result_t show_items(vocab_item_t *items, uint16_t count, uint16_t total,
+                                    uint16_t done, const char *date, uint16_t offset,
+                                    uint16_t next_offset) {
+    return ui_vocab_show_items(items, count, total, done, date, offset, next_offset,
+                               UI_VOCAB_SOURCE_ONLINE, false, 0);
 }
 
 static ui_vocab_grade_t grade(bool ok, uint16_t item, uint16_t pass_count, bool passed,
@@ -233,7 +254,7 @@ int main(void) {
 
     // ---------------------------------------------------------------- page 3/3
     // Word page: text-only updates, one object pointer per label.
-    ui_vocab_show_items(make_items(3), 3, 3, 0, "2026-12-06", 0, 3);
+    show_items(make_items(3), 3, 3, 0, "2026-12-06", 0, 3);
     assert(ui_vocab_state() == UI_VOCAB_WORD);
     check_blind_page(screen, "system");
     lv_obj_t *word_ptr = find_label(screen, "system");
@@ -314,16 +335,22 @@ int main(void) {
     assert(ui_vocab_state() == UI_VOCAB_DONE);
     assert(find_label(screen, "今日完成"));
     assert(find_label(screen, "已学 3 / 共 3"));
-    assert(find_label(screen, "任意键返回"));
+    assert(find_label(screen, HINT_DONE));
+    check_inside(find_label(screen, HINT_DONE));
     assert(ui_vocab_object_count() == 9);   // still the same nine objects
-    // Any key returns to the menu.
-    assert(ui_vocab_key(UI_PLAY_UP).action == UI_VOCAB_EXIT);
+    // Completion page keys: UP loads tomorrow's plan (the app then either
+    // fetches it or shows 需要联网), DOWN ends, long-OK still exits, and a short
+    // OK does nothing.
+    assert(ui_vocab_key(UI_PLAY_OK).action == UI_VOCAB_NONE);
+    assert(ui_vocab_key(UI_PLAY_DOWN).action == UI_VOCAB_EXIT);
     assert(ui_vocab_key(UI_PLAY_BACK).action == UI_VOCAB_EXIT);
+    assert(ui_vocab_key(UI_PLAY_UP).action == UI_VOCAB_NEXT_DAY);
+    assert(ui_vocab_state() == UI_VOCAB_LOADING);
 
     // ------------------------------------------------- random repeat slots
     // A 100-word day arrives 25 words at a time. random=0 picks the earliest
     // allowed slot, which is two positions after the answered word.
-    ui_vocab_show_items(make_words(4, 100), 4, 100, 0, "2026-12-06", 0, 4);
+    show_items(make_words(4, 100), 4, 100, 0, "2026-12-06", 0, 4);
     assert(find_label(screen, "w0") == word_ptr);
     assert(find_label(screen, "1/100") == progress_ptr);
     result = answer(UI_PLAY_UP, UI_PLAY_UP);
@@ -340,7 +367,7 @@ int main(void) {
     check_inside(hint);
 
     // random=2 appends the repeat after the whole page instead.
-    ui_vocab_show_items(make_words(4, 100), 4, 100, 0, "2026-12-06", 0, 4);
+    show_items(make_words(4, 100), 4, 100, 0, "2026-12-06", 0, 4);
     assert(find_label(screen, "w0") == word_ptr);
     result = answer(UI_PLAY_UP, UI_PLAY_UP);
     assert(result.action == UI_VOCAB_GRADE && result.item == 100);
@@ -354,7 +381,7 @@ int main(void) {
     assert(find_label(screen, "w0") == word_ptr);        // appended at the tail
 
     // random=1 picks the middle slot between w2 and w3.
-    ui_vocab_show_items(make_words(4, 100), 4, 100, 0, "2026-12-06", 0, 4);
+    show_items(make_words(4, 100), 4, 100, 0, "2026-12-06", 0, 4);
     result = answer(UI_PLAY_UP, UI_PLAY_UP);
     assert(result.action == UI_VOCAB_GRADE && result.item == 100);
     apply_value(grade(true, 100, 0, false, true, 0, 100, 1));
@@ -369,7 +396,7 @@ int main(void) {
     // Last word of a page with a larger daily queue: the page must not ask for
     // the next page while its answers are still in flight; a need_repeat reply
     // arriving then is shown in this page first.
-    ui_vocab_show_items(make_words(2, 300), 2, 100, 0, "2026-12-06", 0, 2);
+    show_items(make_words(2, 300), 2, 100, 0, "2026-12-06", 0, 2);
     result = answer(UI_PLAY_UP, UI_PLAY_UP);
     assert(result.action == UI_VOCAB_GRADE);
     apply_value(grade(true, 300, 1, true, false, 1, 100, 0));
@@ -389,7 +416,7 @@ int main(void) {
     assert(ui_vocab_state() == UI_VOCAB_LOADING);
     assert(find_label(screen, "加载中…"));
     // The next page continues inside the same daily queue.
-    ui_vocab_show_items(make_words(2, 400), 2, 100, 2, "2026-12-06", 2, 4);
+    show_items(make_words(2, 400), 2, 100, 2, "2026-12-06", 2, 4);
     assert(ui_vocab_state() == UI_VOCAB_WORD);
     assert(find_label(screen, "w0") == word_ptr);
     assert(find_label(screen, "3/100") == progress_ptr);
@@ -398,7 +425,7 @@ int main(void) {
     // ------------------------------------------- repeated answers are capped
     // One word, three need_repeat replies: it is re-shown twice and then the
     // page moves on instead of looping on the same word forever.
-    ui_vocab_show_items(make_words(1, 500), 1, 100, 0, "2026-12-06", 0, 1);
+    show_items(make_words(1, 500), 1, 100, 0, "2026-12-06", 0, 1);
     assert(find_label(screen, "1/100") == progress_ptr);
     assert(answer(UI_PLAY_UP, UI_PLAY_UP).action == UI_VOCAB_GRADE);
     assert(ui_vocab_state() == UI_VOCAB_LOADING);
@@ -416,7 +443,7 @@ int main(void) {
     // keeps the exact queue position (slot 2 shows 3/100).
     vocab_item_t *mixed = make_words(3, 600);
     mixed[1].passed = true;
-    ui_vocab_show_items(mixed, 3, 100, 5, "2026-12-06", 0, 3);
+    show_items(mixed, 3, 100, 5, "2026-12-06", 0, 3);
     assert(find_label(screen, "已学 5") == status_ptr);
     assert(find_label(screen, "w0") == word_ptr);
     assert(find_label(screen, "1/100") == progress_ptr);
@@ -429,25 +456,102 @@ int main(void) {
     // handler (the result asks for it).
     vocab_item_t *passed = make_words(2, 700);
     passed[0].passed = passed[1].passed = true;
-    ui_vocab_result_t page = ui_vocab_show_items(passed, 2, 100, 8, "2026-12-06", 4, 6);
+    ui_vocab_result_t page = show_items(passed, 2, 100, 8, "2026-12-06", 4, 6);
     assert(page.action == UI_VOCAB_NONE && page.next_page);
     assert(ui_vocab_state() == UI_VOCAB_LOADING);
 
     // Empty queue is a completed day, not an error.
-    ui_vocab_show_items(NULL, 0, 0, 7, "2026-12-06", 0, 0);
+    show_items(NULL, 0, 0, 7, "2026-12-06", 0, 0);
     assert(ui_vocab_state() == UI_VOCAB_DONE);
     assert(find_label(screen, "今日完成"));
     assert(find_label(screen, "已学 7 / 共 7"));
 
     // Pagination: progress counts against the full total, not the current page,
     // and a repeat inside the page does not consume position.
-    ui_vocab_show_items(make_words(2, 800), 2, 100, 98, "2026-12-06", 98, 100);
+    show_items(make_words(2, 800), 2, 100, 98, "2026-12-06", 98, 100);
     assert(find_label(screen, "99/100") == progress_ptr);
     result = answer(UI_PLAY_UP, UI_PLAY_UP);
     assert(result.action == UI_VOCAB_GRADE && !result.next_page);
     assert(find_label(screen, "w1") == word_ptr);
     assert(find_label(screen, "100/100") == progress_ptr);
     apply_next(grade(true, 800, 1, true, false, 99, 100, 0), false);
+
+    // --------------------------------------- offline cache + tomorrow plan
+    // Offline cache replay: the status line names the source and cache size,
+    // and the words/progress behave like a normal page.
+    result = ui_vocab_show_items(make_words(3, 900), 3, 100, 4, "2026-12-06", 0, 3,
+                                 UI_VOCAB_SOURCE_CACHE, false, 100);
+    assert(result.action == UI_VOCAB_NONE);
+    assert(ui_vocab_state() == UI_VOCAB_WORD);
+    assert(find_label(screen, "离线 · 缓存100词") == status_ptr);
+    assert(find_label(screen, "1/100") == progress_ptr);
+    assert(answer(UI_PLAY_UP, UI_PLAY_UP).action == UI_VOCAB_GRADE);
+    // A stale cached day stays readable but says which day it is (no grading
+    // upload happens on the device; the page marker is the user-facing part).
+    result = ui_vocab_show_items(make_words(2, 950), 2, 100, 7, "2026-12-05", 0, 2,
+                                 UI_VOCAB_SOURCE_CACHE, true, 100);
+    assert(result.action == UI_VOCAB_NONE);
+    assert(find_label(screen, "缓存为 12-05") == status_ptr);
+    result = ui_vocab_show_items(NULL, 0, 100, 9, "2026-12-05", 0, 0,
+                                 UI_VOCAB_SOURCE_CACHE, true, 100);
+    assert(ui_vocab_state() == UI_VOCAB_DONE);
+    assert(find_label(screen, "缓存为 12-05 · 已学 9 / 100"));
+
+    // Tomorrow's plan: same two-phase keys, grading and repeat logic; the
+    // status line reports tomorrow's own passed/total count.
+    result = ui_vocab_show_items(make_words(4, 1000), 4, 30, 6, "2026-12-07", 0, 4,
+                                 UI_VOCAB_SOURCE_TOMORROW, false, 0);
+    assert(result.action == UI_VOCAB_NONE);
+    assert(find_label(screen, "明天 · 已过关 6/30") == status_ptr);
+    result = answer(UI_PLAY_UP, UI_PLAY_UP);
+    assert(result.action == UI_VOCAB_GRADE && result.item == 1000);
+    apply_value(grade(true, 1000, 0, false, true, 7, 30, 0));
+    assert(find_label(screen, "明天 · 已过关 7/30") == status_ptr);
+    // Tomorrow page end returns to the completion page; UP asks for the plan
+    // again and DOWN ends.
+    ui_vocab_show_items(NULL, 0, 30, 30, "2026-12-07", 0, 0, UI_VOCAB_SOURCE_TOMORROW, false, 0);
+    assert(ui_vocab_state() == UI_VOCAB_DONE);
+    assert(find_label(screen, "明天完成"));
+    assert(find_label(screen, "明天 · 已过关 30 / 30"));
+    assert(ui_vocab_key(UI_PLAY_UP).action == UI_VOCAB_NEXT_DAY);
+    assert(ui_vocab_key(UI_PLAY_DOWN).action == UI_VOCAB_NONE);   // loading state now
+    // The app shows 需要联网 when tomorrow's plan cannot be requested offline.
+    ui_vocab_show_items(NULL, 0, 30, 30, "2026-12-07", 0, 0, UI_VOCAB_SOURCE_TOMORROW, false, 0);
+    ui_vocab_show_needs_network();
+    assert(ui_vocab_state() == UI_VOCAB_DONE);
+    assert(find_label(screen, "需要联网"));
+    assert(find_label(screen, "明天完成"));
+    assert(ui_vocab_key(UI_PLAY_DOWN).action == UI_VOCAB_EXIT);
+
+    // Every new source marker has to resolve through the real font chain (the
+    // caption fast face falls back to the 16px GB2312 body font, the title face
+    // to the 20px one) and fit its label band so nothing wraps off screen.
+    static const uint32_t MARKER_CODEPOINTS[] = {
+        0x79BB, 0x7EBF, 0x7F13, 0x5B58, 0x8BCD, 0x660E, 0x5929, 0x5DF2, 0x8FC7,
+        0x5173, 0x4E3A, 0x9700, 0x8981, 0x8054, 0x7F51, 0x7ED3, 0x675F, 0x80CC,
+        0x957F, 0x6309, 0x786E, 0x5B9A, 0x9000, 0x51FA, 0x65E5, 0x5171,
+    };
+    for (unsigned i = 0; i < sizeof MARKER_CODEPOINTS / sizeof MARKER_CODEPOINTS[0]; ++i) {
+        check_chain_glyph(&ui_font_caption, MARKER_CODEPOINTS[i]);
+        check_chain_glyph(&ui_font_body, MARKER_CODEPOINTS[i]);
+        check_chain_glyph(&ui_font_title, MARKER_CODEPOINTS[i]);
+    }
+    lv_point_t marker;
+    lv_text_get_size(&marker, "离线 · 缓存100词", &ui_font_caption, 0, 3, 400, LV_TEXT_FLAG_NONE);
+    assert(marker.x <= 216);
+    lv_text_get_size(&marker, "缓存为 12-05", &ui_font_caption, 0, 3, 400, LV_TEXT_FLAG_NONE);
+    assert(marker.x <= 216);
+    lv_text_get_size(&marker, "明天 · 已过关 30/30", &ui_font_caption, 0, 3, 400,
+                     LV_TEXT_FLAG_NONE);
+    assert(marker.x <= 216);
+    lv_text_get_size(&marker, "明天 · 已过关 30 / 30", &ui_font_body, 0, 3, 400,
+                     LV_TEXT_FLAG_NONE);
+    assert(marker.x <= 212);
+    lv_text_get_size(&marker, HINT_DONE, &ui_font_caption, 0, 3, 400, LV_TEXT_FLAG_NONE);
+    assert(marker.x <= 224);
+    assert(marker.y <= 40);
+    lv_text_get_size(&marker, "明天完成", &ui_font_title, 0, 3, 400, LV_TEXT_FLAG_NONE);
+    assert(marker.x <= 224);
 
     // Network, service and memory errors share the retry/exit key map.
     ui_vocab_show_error(VOCAB_ERROR_NETWORK);
@@ -471,7 +575,7 @@ int main(void) {
     assert(ui_vocab_key(UI_PLAY_BACK).action == UI_VOCAB_EXIT);
 
     // The page really paints and closing restores the retained screen exactly.
-    ui_vocab_show_items(make_items(1), 1, 1, 0, "2026-12-06", 0, 1);
+    show_items(make_items(1), 1, 1, 0, "2026-12-06", 0, 1);
     lv_refr_now(NULL);
     assert(memcmp(baseline, overlay_frame, sizeof baseline));
     ui_vocab_close();
@@ -491,7 +595,7 @@ int main(void) {
     unsigned peak = 0;
     for (unsigned i = 0; i < 30; ++i) {
         ui_vocab_open();
-        ui_vocab_show_items(make_items(3), 3, 3, 0, "2026-12-06", 0, 3);
+        show_items(make_items(3), 3, 3, 0, "2026-12-06", 0, 3);
         ui_vocab_key(UI_PLAY_UP);
         lv_refr_now(NULL);
         ui_vocab_close();
@@ -513,7 +617,10 @@ int main(void) {
            "never answers, server-driven done progress and pass_count hint, need_repeat "
            "random re-insertion (earliest/middle/tail), per-word repeat cap, page-end "
            "settle before next page, passed-item skip, pairing/error/done/loading "
-           "states, real UTF-8 IPA on the body-face+ui_font_ipa fallback chain "
+           "states, offline cache marker (离线 · 缓存N词 / stale 缓存为 X 日) and "
+           "tomorrow plan (明天 · 已过关 N/M, tomorrow completion page, UP=next day "
+           "DOWN=end, 需要联网 notice), marker glyph/width budget through the real "
+           "font chains, real UTF-8 IPA on the body-face+ui_font_ipa fallback chain "
            "(25/25 word-list codepoints resolve), text-only word updates, pixel-exact "
            "restore, 30 open/close cycles, pool peak=%lu free=%lu\n",
            (unsigned long)peak, (unsigned long)warm.free_size);

@@ -313,8 +313,161 @@ static void check_filter(void) {
     assert(vocab_json_filter_size(&f) < strlen(body) / 2 + 128);
 }
 
+// ---- streaming snapshot reader -------------------------------------------
+static unsigned snapshot_items;
+static char snapshot_seen[8][VOCAB_SNAPSHOT_ITEM_JSON_CAP];
+static int snapshot_abort_at = -1;
+
+static bool snapshot_item_cb(void *user, const char *json) {
+    (void)user;
+    if (snapshot_items < 8) snprintf(snapshot_seen[snapshot_items], VOCAB_SNAPSHOT_ITEM_JSON_CAP,
+                                     "%s", json);
+    ++snapshot_items;
+    return snapshot_abort_at < 0 || snapshot_items < (unsigned)snapshot_abort_at;
+}
+
+// Feed in deliberately awkward chunk sizes so every state transition is also
+// exercised when it straddles two HTTP data callbacks.
+static bool snapshot_feed_all(vocab_snapshot_t *snapshot, const char *body, size_t len) {
+    static const size_t steps[] = {1, 2, 3, 5, 7, 11, 13, 4, 6, 8};
+    size_t at = 0;
+    unsigned n = 0;
+    while (at < len) {
+        size_t step = steps[n++ % (sizeof steps / sizeof steps[0])];
+        if (step > len - at) step = len - at;
+        if (!vocab_snapshot_feed(snapshot, body + at, step, snapshot_item_cb, NULL)) return false;
+        at += step;
+    }
+    return true;
+}
+
+static void check_snapshot(void) {
+    char body[4096];
+    size_t n = (size_t)snprintf(
+        body, sizeof body,
+        "{\"ok\":true,\"version\":\"2026-03-02-e8945afb\",\"date\":\"2026-03-02\","
+        "\"book\":\"cet46\",\"total\":3,\"count\":3,\"truncated\":false,\"next_offset\":3,"
+        "\"page\":3,\"done\":2,\"items\":["
+        "{\"i\":12,\"w\":\"system\",\"p\":\"/sistem/\",\"t\":\"xi tong\","
+        "\"se\":\"The system } will \\\"restart\\\" now.\",\"sz\":\"xi tong\","
+        "\"pass_count\":1,\"passed\":false},"
+        "{\"i\":33,\"w\":\"get\",\"p\":\"/get/\",\"t\":\"de dao\","
+        "\"se\":\"get it\",\"sz\":\"de dao\",\"pass_count\":3,\"passed\":true},"
+        "{\"i\":44,\"w\":\"fancy\",\"p\":\"/f/\",\"t\":\"hua li\","
+        "\"se\":\"fancy\",\"sz\":\"hua li\",\"pass_count\":0,\"passed\":false}],"
+        "\"tail\":7}");
+    assert(n < sizeof body);
+    vocab_snapshot_t snapshot;
+    vocab_snapshot_init(&snapshot);
+    snapshot_items = 0;
+    snapshot_abort_at = -1;
+    assert(snapshot_feed_all(&snapshot, body, n));
+    assert(vocab_snapshot_complete(&snapshot));
+    assert(vocab_snapshot_count(&snapshot) == 3 && snapshot_items == 3);
+    // The rebuilt envelope is valid JSON with an empty items array, including
+    // the field that followed the real array.
+    const char *envelope = vocab_snapshot_envelope(&snapshot);
+    assert(strstr(envelope, "\"items\":[]"));
+    assert(strstr(envelope, "\"version\":\"2026-03-02-e8945afb\""));
+    assert(strstr(envelope, "\"done\":2"));
+    assert(strstr(envelope, "\"tail\":7"));
+    char normalized[VOCAB_SNAPSHOT_ENVELOPE_CAP + 32];
+    assert(vocab_json_envelope(envelope, normalized, sizeof normalized));
+    assert(vocab_json_items_count(normalized) == 0);
+    // Items arrive with the se/sz examples stripped; the rest of the object is
+    // unchanged (so cJSON can parse it directly).
+    assert(strstr(snapshot_seen[0], "\"w\":\"system\""));
+    assert(strstr(snapshot_seen[0], "\"i\":12"));
+    assert(strstr(snapshot_seen[0], "\"passed\":false"));
+    assert(!strstr(snapshot_seen[0], "\"se\"") && !strstr(snapshot_seen[0], "\"sz\""));
+    assert(strstr(snapshot_seen[1], "\"pass_count\":3"));
+    // Callback abort stops the transfer immediately and fails closed.
+    vocab_snapshot_init(&snapshot);
+    snapshot_items = 0;
+    snapshot_abort_at = 2;
+    assert(!snapshot_feed_all(&snapshot, body, n));
+    assert(vocab_snapshot_count(&snapshot) == 2 && !vocab_snapshot_complete(&snapshot));
+    snapshot_abort_at = -1;
+    // An empty day is a complete envelope with zero items.
+    const char *empty = "{\"ok\":true,\"total\":0,\"done\":0,\"items\":[]}";
+    vocab_snapshot_init(&snapshot);
+    snapshot_items = 0;
+    assert(snapshot_feed_all(&snapshot, empty, strlen(empty)));
+    assert(vocab_snapshot_complete(&snapshot) && vocab_snapshot_count(&snapshot) == 0);
+    // An error body without an items array is not a snapshot.
+    const char *error = "{\"ok\":false,\"error\":\"bad token\"}";
+    vocab_snapshot_init(&snapshot);
+    assert(snapshot_feed_all(&snapshot, error, strlen(error)));
+    assert(!vocab_snapshot_complete(&snapshot));
+    // Truncated stream (connection dropped mid-array) is incomplete.
+    vocab_snapshot_init(&snapshot);
+    snapshot_items = 0;
+    assert(snapshot_feed_all(&snapshot, body, n - 3));
+    assert(!vocab_snapshot_complete(&snapshot));
+    // A single over-long item fails closed instead of being silently dropped.
+    char huge[2048];
+    n = 0;
+    n += (size_t)snprintf(huge + n, sizeof huge - n, "{\"items\":[{\"i\":1,\"w\":\"w\",\"t\":\"");
+    for (unsigned i = 0; i < 400; ++i) huge[n++] = 'a';
+    n += (size_t)snprintf(huge + n, sizeof huge - n, "\"}]}");
+    vocab_snapshot_init(&snapshot);
+    snapshot_items = 0;
+    assert(!snapshot_feed_all(&snapshot, huge, n));
+    assert(!vocab_snapshot_complete(&snapshot));
+    // A very long se/sz example never reaches the item cap because the filter
+    // removes it while streaming.
+    char with_examples[2048];
+    n = 0;
+    n += (size_t)snprintf(with_examples + n, sizeof with_examples - n,
+                          "{\"items\":[{\"i\":2,\"w\":\"w\",\"t\":\"t\",\"se\":\"");
+    for (unsigned i = 0; i < 700; ++i) with_examples[n++] = 's';
+    n += (size_t)snprintf(with_examples + n, sizeof with_examples - n, "\",\"sz\":\"");
+    for (unsigned i = 0; i < 700; ++i) with_examples[n++] = 'z';
+    n += (size_t)snprintf(with_examples + n, sizeof with_examples - n, "\"}]}");
+    vocab_snapshot_init(&snapshot);
+    snapshot_items = 0;
+    assert(snapshot_feed_all(&snapshot, with_examples, n));
+    assert(vocab_snapshot_complete(&snapshot) && snapshot_items == 1);
+    assert(strstr(snapshot_seen[0], "\"w\":\"w\""));
+    // An envelope larger than its cap fails closed.
+    char big_envelope[VOCAB_SNAPSHOT_ENVELOPE_CAP + 128];
+    n = (size_t)snprintf(big_envelope, sizeof big_envelope, "{\"x\":\"");
+    while (n < VOCAB_SNAPSHOT_ENVELOPE_CAP + 32) big_envelope[n++] = 'e';
+    n += (size_t)snprintf(big_envelope + n, sizeof big_envelope - n, "\",\"items\":[]}");
+    vocab_snapshot_init(&snapshot);
+    snapshot_items = 0;
+    assert(!snapshot_feed_all(&snapshot, big_envelope, n));
+}
+
+static void check_paths(void) {
+    char path[160];
+    // Today keeps the historical request shape exactly.
+    assert(vocab_session_path(path, sizeof path, "AbC0_-xyz123", 0, 25, false) > 0);
+    assert(!strcmp(path, "/session?token=AbC0_-xyz123&offset=0&limit=25"));
+    assert(vocab_session_path(path, sizeof path, "AbC0_-xyz123", 100, 25, false) > 0);
+    assert(!strcmp(path, "/session?token=AbC0_-xyz123&offset=100&limit=25"));
+    // Tomorrow's plan (day_offset=1) uses the same pagination plus the flag.
+    assert(vocab_session_path(path, sizeof path, "AbC0_-xyz123", 25, 25, true) > 0);
+    assert(!strcmp(path, "/session?token=AbC0_-xyz123&offset=25&limit=25&day_offset=1"));
+    // Too-small buffers fail instead of truncating into an invalid URL.
+    assert(vocab_session_path(path, 8, "AbC0_-xyz123", 0, 25, true) == 0);
+    char grade[40];
+    assert(vocab_grade_path(grade, sizeof grade, false) > 0);
+    assert(!strcmp(grade, "/grade"));
+    assert(vocab_grade_path(grade, sizeof grade, true) > 0);
+    assert(!strcmp(grade, "/grade?day_offset=1"));
+    assert(vocab_grade_path(grade, 6, true) == 0);
+    char batch[48];
+    assert(vocab_batch_path(batch, sizeof batch, false) > 0);
+    assert(!strcmp(batch, "/grade/batch"));
+    assert(vocab_batch_path(batch, sizeof batch, true) > 0);
+    assert(!strcmp(batch, "/grade/batch?day_offset=1"));
+    assert(vocab_batch_path(batch, 4, false) == 0);
+}
+
 int main(void) {
     check_mac();
+    check_paths();
     check_token();
     check_phonetic();
     check_utf8_copy();
@@ -323,9 +476,14 @@ int main(void) {
     check_json_random_access();
     check_capacity_page_25();
     check_filter();
+    check_snapshot();
     printf("vocab_wire PASS: HTTP-first attempt plan (HTTP 4s/4s then HTTPS 15s/15s, "
-           "301/308 switches to HTTPS), token, phonetic, "
-           "UTF-8, JSON envelope/item random access and example filter "
-           "(1..64-byte chunks, separators, escapes, violations, overflow)\n");
+           "301/308 switches to HTTPS), exact /session (today + day_offset=1), /grade "
+           "and /grade/batch (day_offset=1) request paths, token, phonetic, "
+           "UTF-8, JSON envelope/item random access, example filter "
+           "(1..64-byte chunks, separators, escapes, violations, overflow) and the "
+           "streaming snapshot reader (100-word body without buffering, se/sz "
+           "stripped, rebuilt envelope, item/envelope overflow and truncation fail "
+           "closed)\n");
     return 0;
 }

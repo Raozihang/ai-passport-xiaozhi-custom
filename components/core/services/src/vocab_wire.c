@@ -1,5 +1,28 @@
 #include "services/vocab_wire.h"
+#include <stdio.h>
 #include <string.h>
+
+static size_t path_copy(char *out, size_t cap, const char *text) {
+    size_t n = strlen(text);
+    if (!out || cap <= n) return 0;
+    memcpy(out, text, n + 1);
+    return n;
+}
+
+size_t vocab_session_path(char *out, size_t cap, const char *token, unsigned offset,
+                          unsigned limit, bool tomorrow) {
+    int n = snprintf(out, cap, "/session?token=%s&offset=%u&limit=%u%s", token ? token : "",
+                     offset, limit, tomorrow ? "&day_offset=1" : "");
+    return n > 0 && (size_t)n < cap ? (size_t)n : 0;
+}
+
+size_t vocab_grade_path(char *out, size_t cap, bool tomorrow) {
+    return path_copy(out, cap, tomorrow ? "/grade?day_offset=1" : "/grade");
+}
+
+size_t vocab_batch_path(char *out, size_t cap, bool tomorrow) {
+    return path_copy(out, cap, tomorrow ? "/grade/batch?day_offset=1" : "/grade/batch");
+}
 
 void vocab_attempt_plan(vocab_attempt_t plan[VOCAB_ATTEMPT_COUNT]) {
     // Primary channel is the direct origin IP on its own plain-HTTP port 8443
@@ -452,4 +475,121 @@ bool vocab_json_envelope(const char *json, char *out, size_t cap) {
     out[head] = ']';
     memcpy(out + head + 1, tail, tail_len + 1);
     return true;
+}
+
+// ---- streaming snapshot reader --------------------------------------------
+
+static bool snapshot_put(vocab_snapshot_t *s, char c) {
+    if (s->envelope_len + 1 >= sizeof s->envelope) {
+        s->failed = true;
+        return false;
+    }
+    s->envelope[s->envelope_len++] = c;
+    s->envelope[s->envelope_len] = '\0';
+    return true;
+}
+
+void vocab_snapshot_init(vocab_snapshot_t *s) {
+    memset(s, 0, sizeof *s);
+    vocab_json_filter_init(&s->filter, s->item, sizeof s->item);
+}
+
+// One byte of the item object currently being captured: filtered into item[] and
+// brace-tracked so the closing '}' can be recognised. Strings/escapes are
+// tracked here as well as inside the filter.
+static bool snapshot_item_byte(vocab_snapshot_t *s, char c) {
+    if (!vocab_json_filter_push(&s->filter, &c, 1)) {
+        s->failed = true;
+        return false;
+    }
+    if (s->in_string) {
+        if (s->esc) s->esc = false;
+        else if (c == '\\') s->esc = true;
+        else if (c == '"') s->in_string = false;
+    } else if (c == '"') {
+        s->in_string = true;
+        s->esc = false;
+    } else if (c == '{') {
+        ++s->item_depth;
+    } else if (c == '}') {
+        if (--s->item_depth == 0) {
+            if (!vocab_json_filter_complete(&s->filter)) {
+                s->failed = true;
+                return false;
+            }
+            ++s->count;
+            if (!s->on_item || !s->on_item(s->on_user, s->item)) {
+                s->failed = true;
+                return false;
+            }
+            s->in_string = false;
+            s->esc = false;
+        }
+    }
+    return true;
+}
+
+bool vocab_snapshot_feed(vocab_snapshot_t *s, const void *data, size_t len,
+                         vocab_snapshot_item_fn on_item, void *user) {
+    if (!s || (!data && len)) return false;
+    s->on_item = on_item;
+    s->on_user = user;
+    const char *p = (const char *)data;
+    for (size_t i = 0; i < len; ++i) {
+        if (s->failed) return false;
+        char c = p[i];
+        if (s->in_items) {
+            if (s->item_depth) {
+                if (!snapshot_item_byte(s, c)) return false;
+            } else if (c == '{') {
+                s->item_depth = 0;
+                s->in_string = false;
+                s->esc = false;
+                vocab_json_filter_init(&s->filter, s->item, sizeof s->item);
+                if (!snapshot_item_byte(s, c)) return false;
+            } else if (c == ']') {
+                // Rebuild the empty array so the captured envelope stays valid
+                // JSON for cJSON even when the array is the last member.
+                s->in_items = false;
+                s->depth = 1;
+                if (!snapshot_put(s, '[') || !snapshot_put(s, ']')) return false;
+            }
+            continue;              // commas/whitespace between items
+        }
+        if (s->in_string) {
+            if (!snapshot_put(s, c)) return false;
+            if (s->esc) s->esc = false;
+            else if (c == '\\') s->esc = true;
+            else if (c == '"') s->in_string = false;
+            continue;
+        }
+        if (s->depth == 1 && c == '[') {
+            s->in_items = true;
+            s->saw_items = true;
+            s->depth = 2;
+            s->item_depth = 0;
+            continue;              // the reconstructed empty array replaces '['
+        }
+        if (!snapshot_put(s, c)) return false;
+        if (c == '"') {
+            s->in_string = true;
+            s->esc = false;
+        } else if (c == '{' || c == '[') {
+            if (s->depth < 8) ++s->depth;
+        } else if (c == '}' || c == ']') {
+            if (s->depth) --s->depth;
+        }
+    }
+    return !s->failed;
+}
+
+bool vocab_snapshot_complete(const vocab_snapshot_t *s) {
+    return s && !s->failed && s->saw_items && !s->in_items && !s->item_depth && !s->depth &&
+           !s->in_string && s->envelope_len > 0;
+}
+
+unsigned vocab_snapshot_count(const vocab_snapshot_t *s) { return s ? s->count : 0; }
+
+const char *vocab_snapshot_envelope(const vocab_snapshot_t *s) {
+    return s ? s->envelope : "";
 }
