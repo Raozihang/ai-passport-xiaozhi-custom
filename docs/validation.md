@@ -2,6 +2,29 @@
 
 环境：ESP-IDF 5.5.3、C11 编译器、CMake、zlib、Python 3 + Pillow、Node.js/npm。先按 README 配置 ESP-IDF 环境并完成 `idf.py build`，恢复 `dependencies.lock` 锁定的组件；`IDF_PATH` 供原 SDK 广播序列化器及 Unity 测试定位源码。
 
+## 2026-12-06 WiFi 广告机（自有 AP 门户，未烧录）
+
+- 入口：首页应用网格新增第 10 项「热点」（4×3 网格焦点导航已适配）。
+- 模式：进入即停小智/STA（沿用 `xz_wifi_close` 的停用路径），自建开放 AP
+  `AD0001/AD0002…`，按 5–600 秒间隔轮换 SSID 与广告；UDP/53 对所有 A 查询
+  回 `192.168.4.1` 触发手机 Captive Portal；最小 socket HTTP 门户（不引入
+  `esp_http_server`）：`/`、`/add`、`/remove?i=`、`/clear`、`/interval?v=`、
+  `/start`、`/stop`，动作一律 303 回 `/`；NVS 命名空间 `wifi_ads` 存 6 条广告、
+  间隔与启停标志，STA profile 不改写。
+- UI：新柔和皮肤（`ui_skin`）两页——状态页（SSID、手机连接提示、门户 URL、
+  当前广告、启停状态、长按提示）与轮换间隔页；只用现成字体字形，屏幕提示
+  「自有场地测试 / TEST ONLY」。
+- 退出：停 AP/DNS/HTTP、`esp_wifi_deinit` 归还无线资源并回首页；下次进入
+  「对话」按原 profile 重连（首页本身不联网）。
+- host 测试：`tests/host/test_wifi_ads.c`（列表/截断/间隔/SSID/DNS/HTML/表单）、
+  `tests/host/ui/test_ads_ui.c`（页面与三键全路径、重复开关无泄漏），
+  `render_ads` 帧与 `portal.html` 输出到 `E:\Espressif\tmp\ads-frames`。
+- 构建：`trae_card.bin` 2,902,608 B（较 HEAD +14,016 B），分区余量 38,320 B，
+  SHA-256 `a25ce397ea381371bdd8012748e66ec1fc23b75ae58b0e7b294a5c23e09c1169`。
+- 未做：真机 AP/DNS/门户联调；屏幕二维码（可复用 ui_card 的 QR，本次未接）；
+  `tools/gen_ui_fonts.py --check` 在本分支 HEAD 即报缺字（双/额等既有字形），
+  本次未改字体、也未新增字形。
+
 ## 2026-12-06 miniapp 固件瘦身（未烧录）
 
 背景：miniapp 的 `factory` app 分区 `0x2CE000`（2,940,928 B），瘦身前 app 为

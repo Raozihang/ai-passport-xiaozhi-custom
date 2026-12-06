@@ -69,6 +69,22 @@ target_link_libraries(test_home_ui PRIVATE lvgl m ZLIB::ZLIB)
 add_test(NAME home_ui COMMAND test_home_ui)
 set_tests_properties(home_ui PROPERTIES TIMEOUT 20)
 
+# WiFi advertisement pages: production ui_ads.c + ui_skin.c on real soft-skin
+# tokens and firmware fonts, plus PPM frames for visual review.
+foreach(ads_target test_ads_ui render_ads)
+    add_executable(${ads_target} "${ads_target}.c"
+        "${PRESENTATION}/src/ui_skin.c" "${PRESENTATION}/src/ui_ads.c"
+        "${PASSPORT_FONT_DIR}/ui_font_body.c" "${PASSPORT_FONT_DIR}/ui_font_title.c"
+        "${PASSPORT_FONT_DIR}/ui_font_caption.c"
+        "${PRESENTATION}/src/lv_font_cn_16.c" "${PRESENTATION}/src/lv_font_cn_24.c"
+        "${PRESENTATION}/src/passport_font_blocks.c" "${PRESENTATION}/vendor/puff/puff.c")
+    target_include_directories(${ads_target} PRIVATE "${PRESENTATION}/include" "${SERVICES}/include")
+    target_compile_options(${ads_target} PRIVATE -UNDEBUG)
+    target_link_libraries(${ads_target} PRIVATE lvgl m ZLIB::ZLIB)
+endforeach()
+add_test(NAME ads_ui COMMAND test_ads_ui)
+set_tests_properties(ads_ui PROPERTIES TIMEOUT 20)
+
 # Offscreen PNG source frames for the new home (PPM; converted outside).
 add_executable(render_home render_home.c
     "${PRESENTATION}/src/ui_theme.c" "${PRESENTATION}/src/ui_skin.c" "${PRESENTATION}/src/ui_home.c"

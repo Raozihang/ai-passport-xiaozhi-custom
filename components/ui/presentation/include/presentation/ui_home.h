@@ -29,6 +29,7 @@ typedef enum {
     UI_HOME_MEDIA_PLAY_MUSIC,  // play track *index, then launch XiaoZhi
     UI_HOME_MEDIA_RETRY,       // retry the music playlist request
     UI_HOME_MEDIA_EXIT,        // leave the media list, back to the app grid
+    UI_HOME_ADS,       // open the WiFi advertisement (own-AP portal) mode
 } ui_home_action_t;
 
 // Builds both pages on first call and loads the heart page.

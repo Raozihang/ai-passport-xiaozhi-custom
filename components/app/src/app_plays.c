@@ -12,6 +12,9 @@
 #include "presentation/ui_game.h"
 #include "presentation/ui_games.h"
 #include "presentation/ui_button_guide.h"
+#include "presentation/ui_ads.h"
+#include "platform/wifi_ads.h"
+#include <stdio.h>
 #include "services/answer_picker.h"
 #include "services/answer_content.h"
 #include "services/play_runtime.h"
@@ -50,6 +53,9 @@ static bool xz_confirm_armed, home_confirm_armed;
 // Set once the companion home page exists. Child pages that were entered from
 // it return there instead of ending the plays lifetime.
 static bool home_available;
+// WiFi advertisement mode (own-AP captive portal); the worker owns AP bring-up
+// and teardown, and only enters it after XiaoZhi (the other Wi-Fi owner) stopped.
+static bool ads_started, ads_need_start, ads_quit, ads_confirm_armed;
 // Page that launched the currently active child: PLAY_HOME or PLAY_MENU.
 static int play_origin = PLAY_MENU;
 // The radio/music page launched the running voice session: returning from it
@@ -232,7 +238,7 @@ static void mic_finish(uint64_t ended_ms) {
 }
 static bool launch(int play) {
     int from = atomic_load(&active);
-    if ((from != PLAY_MENU && from != PLAY_HOME) || play < 0 || play > UI_PLAY_2048) return true;
+    if ((from != PLAY_MENU && from != PLAY_HOME) || play < 0 || play > UI_PLAY_ADS) return true;
     play_origin = from;
     cancel_microphone();
     char sn[24] = {0}, key[HAL_IDENTITY_KEY_CAP] = {0};
@@ -280,6 +286,14 @@ static bool launch(int play) {
         int saved_best = atomic_load(&best_score);
         ui_games_open(play == UI_PLAY_SNAKE ? UI_GAMES_SNAKE : UI_GAMES_2048,
                       saved_best > 0 ? (unsigned)saved_best : 0, child_exited, NULL);
+    } else if (play == UI_PLAY_ADS) {
+        // Direct entry: no confirmation page, the worker starts the AP as soon
+        // as the voice stack reports stopped.
+        ads_started = false;
+        ads_need_start = true;
+        ads_quit = false;
+        ads_confirm_armed = false;
+        ui_ads_open();
     } else if (play == UI_PLAY_CONNECT) {
         // An existing connection must not hide a QR explicitly opened by the
         // user. A new connection after entry returns home just like cold boot.
@@ -470,7 +484,38 @@ static void button(const play_event_t *event) {
             ui_vocab_open();
             if (!xz_vocab_fetch()) ui_vocab_show_error(VOCAB_ERROR_SERVICE);
         }
+        else if (home_action == UI_HOME_ADS) {
+            play_origin = PLAY_HOME;
+            platform_lvgl_unlock();
+            post(EVENT_SELECT, UI_PLAY_ADS, 0);
+            return;
+        }
         platform_lvgl_unlock();
+        return;
+    }
+    if (mode == UI_PLAY_ADS) {
+        // Same three-key grammar as the home grid: short OK toggles, long OK
+        // exits, long DOWN opens the interval page.
+        ui_play_key_t key;
+        if (index < 2 && kind == HAL_BTN_PRESS) key = index == 0 ? UI_PLAY_UP : UI_PLAY_DOWN;
+        else if (index < 2 && kind == HAL_BTN_LONG) key = index == 0 ? UI_PLAY_UP_HOLD : UI_PLAY_DOWN_HOLD;
+        else if (index < 2 && kind == HAL_BTN_DOUBLE) key = index == 0 ? UI_PLAY_UP_DOUBLE : UI_PLAY_DOWN_DOUBLE;
+        else if (index == 2 && kind == HAL_BTN_PRESS) { ads_confirm_armed = true; return; }
+        else if (index == 2 && ads_confirm_armed && (kind == HAL_BTN_LONG || kind == HAL_BTN_RELEASE)) {
+            key = kind == HAL_BTN_LONG ? UI_PLAY_BACK : UI_PLAY_OK;
+            ads_confirm_armed = false;
+        } else return;
+        if (!platform_lvgl_lock(300)) return;
+        ui_ads_action_t action = ui_ads_key(key);
+        bool enabled = action == UI_ADS_TOGGLE ? ui_ads_enabled() : false;
+        unsigned interval = action == UI_ADS_INTERVAL ? ui_ads_interval() : 0;
+        platform_lvgl_unlock();
+        // NVS/flash work stays outside the LVGL lock.
+        if (action == UI_ADS_TOGGLE) (void)wifi_ads_set_enabled(enabled);
+        else if (action == UI_ADS_INTERVAL) (void)wifi_ads_set_interval(interval);
+        else if (action == UI_ADS_NEXT) wifi_ads_step(1);
+        else if (action == UI_ADS_PREV) wifi_ads_step(-1);
+        else if (action == UI_ADS_EXIT) ads_quit = true;
         return;
     }
     if (mode == UI_PLAY_XIAOZHI) {
@@ -662,6 +707,21 @@ static void ui_device_preferences(void) {
     ui_xiaozhi_set_device_settings(C.get_brightness ? C.get_brightness(C.user) : 100,
                                   C.get_sleep_minutes ? C.get_sleep_minutes(C.user) : 5);
 }
+static void ads_show_view(void) {
+    wifi_ads_view_t view;
+    wifi_ads_view(&view);
+    ui_ads_view_t shown;
+    memset(&shown, 0, sizeof shown);
+    shown.ap_on = view.ap_on;
+    shown.enabled = view.enabled;
+    shown.current = view.current;
+    shown.count = view.count;
+    shown.interval_s = view.interval_s;
+    snprintf(shown.ssid, sizeof shown.ssid, "%s", view.ssid);
+    snprintf(shown.name, sizeof shown.name, "%s", view.ad.name);
+    snprintf(shown.desc, sizeof shown.desc, "%s", view.ad.desc);
+    ui_ads_set_view(&shown);
+}
 static void refresh(uint64_t now) {
     int mode = atomic_load(&active);
     if (mode == PLAY_CLOSED || mode == PLAY_MENU || mode == UI_PLAY_DODGE ||
@@ -681,6 +741,11 @@ static void refresh(uint64_t now) {
             ui_home_music_update(state, xz_music_titles(), xz_music_count());
         }
         ui_home_set_network(xiaozhi_wifi_online());
+        platform_lvgl_unlock();
+        return;
+    }
+    if (mode == UI_PLAY_ADS) {
+        ads_show_view();
         platform_lvgl_unlock();
         return;
     }
@@ -804,6 +869,35 @@ static void worker(void *arg) {
             if (xz_update_next) { xz_update_next = false; (void)xiaozhi_start_update(); }
             else (void)xiaozhi_start(xz_setup);
         }
+        // Advertisement mode owns the radio only once the voice stack (and its
+        // STA link) has fully stopped. Start/stop stays outside the LVGL lock.
+        if (atomic_load(&active) == UI_PLAY_ADS) {
+            if (ads_need_start && xiaozhi_stopped()) {
+                ads_need_start = false;
+                ads_started = wifi_ads_start();
+                if (ads_started && platform_lvgl_lock(100)) {
+                    ads_show_view();
+                    platform_lvgl_unlock();
+                }
+            }
+            if (ads_quit) {
+                ads_quit = false;
+                if (ads_started || wifi_ads_running()) {
+                    wifi_ads_stop();
+                    ads_started = false;
+                }
+                if (platform_lvgl_lock(100)) {
+                    exited(NULL);
+                    ui_ads_close();
+                    platform_lvgl_unlock();
+                }
+            }
+        } else if (ads_started) {
+            wifi_ads_stop();
+            ads_started = false;
+            ads_need_start = false;
+            ads_quit = false;
+        }
         if (atomic_exchange(&abort_microphone, false)) {
             cancel_microphone();
         }
@@ -872,6 +966,7 @@ static void worker(void *arg) {
             cancel_microphone();
             pause_voice_for_sleep();
             if (!xiaozhi_stopped()) continue;
+            if (ads_started) { wifi_ads_stop(); ads_started = false; }
             // Set the marker before the platform call: cancellation may arrive
             // either side of disabling HID, including while PREPARING (not READY).
             if (clicker_enabled) clicker_sleep_paused = true;
