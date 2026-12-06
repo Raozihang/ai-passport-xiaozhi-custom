@@ -96,9 +96,15 @@ int main(int argc, char **argv) {
     }
     screenshot("home-heart");
 
-    ui_home_key(UI_PLAY_UP); /* listening expression */
+    ui_home_key(UI_PLAY_UP); /* listening / blink expression */
     settle(1600);            /* let the state toast auto-hide */
     screenshot("home-heart-listening");
+
+    ui_home_key(UI_PLAY_UP); /* thinking */
+    settle(1600);
+    ui_home_key(UI_PLAY_UP); /* talking */
+    settle(1600);
+    screenshot("home-heart-talking");
 
     ui_home_key(UI_PLAY_DOWN); /* app grid page */
     settle(220);

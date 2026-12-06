@@ -1,14 +1,15 @@
-// ui_home.c -- XiaoZhi ("小智") home for the XiaoZhi edition, first version.
+// ui_home.c -- XiaoZhi ("小智") home for the XiaoZhi edition.
 //
 // Two full pages share one soft skin:
-//   * heart page : large programmatic half-body XiaoZhi companion (all native
-//                  vector shapes painted from one draw callback -- zero Flash
-//                  art), name plate, greeting bubble, floating status pill;
+//   * heart page : the Wikipe-tan companion (layered A4 masks from the
+//                  checked-in CC BY-SA 3.0 artwork, tinted at draw time, with
+//                  idle / listening / thinking / talking expressions, a soft
+//                  breathing drift), name plate, greeting bubble, status pill;
 //   * app grid   : 4x3 grid with 9 entries, DOWN flips from the heart page,
 //                  UP / long-OK flips back. The grid is painted, not built
-//                  from objects, so the whole home costs ~15 LVGL objects.
+//                  from objects, so the whole home costs a handful of objects.
 // The heart page's OK enters the existing XiaoZhi voice page; expressions are
-// a first step towards binding them to the voice state in the next version.
+// a first step towards binding them to the live voice state in the next version.
 // Settings/about are light pages owned here; everything else is opened by the
 // app worker so the existing XiaoZhi/plays lifetimes stay untouched.
 #include "presentation/ui_home.h"
@@ -41,22 +42,26 @@ static const uint32_t item_edge[ITEM_COUNT] = {
     SKIN_BLUE_DEEP, SKIN_PINK_DEEP, SKIN_MINT_DEEP, 0xD9A853,
     SKIN_LAV_DEEP, SKIN_PINK_DEEP, SKIN_LAV_DEEP, 0xD9A853, SKIN_MINT_DEEP
 };
-// XiaoZhi states used by the first static expression set: idle / listening /
-// thinking. The next version animates these from the live voice view.
-static const char *const mood_text[3] = {
+// XiaoZhi states used by the expression set: idle / listening / thinking /
+// talking. UP cycles them on the heart page; the live voice view can drive the
+// same states later without touching this file's art code.
+static const char *const mood_text[4] = {
     "在呢，想聊点什么？",
     "我在听，慢慢说～",
-    "让我想一想…"
+    "让我想一想…",
+    "小智正在说话…"
 };
-static const char *const mood_toast[3] = {"小智 · 待机", "小智 · 聆听", "小智 · 思考"};
+static const char *const mood_toast[4] = {
+    "小智 · 待机", "小智 · 聆听", "小智 · 思考", "小智 · 说话"
+};
 
 static struct {
     lv_obj_t *screen, *grid;          // heart page, grid page
     lv_obj_t *char_canvas, *grid_canvas;
     lv_obj_t *time_lbl, *net_icon, *net_lbl;
     lv_obj_t *name_lbl, *bubble_lbl;
-    lv_obj_t *art_eye_open, *art_eye_soft, *art_glint;
-    lv_obj_t *art_mouth, *art_mouth_smile, *art_blush;
+    lv_obj_t *art_eye_white, *art_eye_open, *art_eye_closed;
+    lv_obj_t *art_mouth, *art_mouth_smile, *art_mouth_talk, *art_blush;
     ui_battery_icon_t battery;
     lv_timer_t *clock, *toast_timer;
     lv_obj_t *toast, *toast_lbl;
@@ -117,15 +122,19 @@ static void text_centered(lv_layer_t *layer, const char *txt, const lv_font_t *f
 }
 
 // ---------------------------------------------------------- heart page art
-// Character layers come from ui_companion_art.inc: one trimmed LVGL A4 mask per
-// part, tinted at draw time. This file only references the symbols, so the art
-// can be replaced (regenerate the .inc) without touching layout or navigation.
+// Character layers come from ui_companion_art.inc: one trimmed LVGL A4 alpha
+// mask per colour region, tinted at draw time with image_recolor. The art is
+// Wikipe-tan by Kasuga~commonswiki (CC BY-SA 3.0), cropped/downscaled/re-coloured
+// by tools/gen_companion_art.py -- see assets/licenses/LICENSE-WIKIPE-TAN.md.
+// This file only references the generated symbols, so the character can be
+// regenerated (or swapped) without touching layout, navigation or state code.
 #include "ui_companion_art.inc"
 
 #define ART_SLOT_X 35
-#define ART_SLOT_Y 32
+#define ART_SLOT_Y 30
 #define ART_SLOT_W 170
-#define ART_PAD ((ART_SLOT_W - COMPANION_CANVAS) / 2)
+#define ART_PAD_X ((ART_SLOT_W - COMPANION_CANVAS_W) / 2)
+#define ART_PAD_Y 2
 
 static void visible(lv_obj_t *object, bool shown) {
     if (!object) return;
@@ -144,8 +153,9 @@ static lv_obj_t *art_layer(lv_obj_t *parent, const lv_image_dsc_t *dsc, int x,
     return image;
 }
 
-// Draw order = back hair/silhouette, face, fringe, dress, then expression
-// layers. Every position is the trimmed mask's top-left inside the canvas.
+// Draw order = navy dress, back hair, skin, warm-white apron, the three puzzle
+// ornaments, then the expression layers. Every position is the trimmed mask's
+// top-left inside the shared design canvas.
 static void build_character(lv_obj_t *screen) {
     lv_obj_t *slot = lv_obj_create(screen);
     lv_obj_remove_style_all(slot);
@@ -153,33 +163,49 @@ static void build_character(lv_obj_t *screen) {
     lv_obj_set_size(slot, ART_SLOT_W, ART_SLOT_W);
     lv_obj_remove_flag(slot, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
     H.char_canvas = slot;
-    art_layer(slot, &companion_body, ART_PAD + COMPANION_BODY_X,
-              ART_PAD + COMPANION_BODY_Y, COMPANION_BODY_COLOR, LV_OPA_COVER);
-    art_layer(slot, &companion_face, ART_PAD + COMPANION_FACE_X,
-              ART_PAD + COMPANION_FACE_Y, COMPANION_FACE_COLOR, LV_OPA_COVER);
-    art_layer(slot, &companion_bangs, ART_PAD + COMPANION_BANGS_X,
-              ART_PAD + COMPANION_BANGS_Y, COMPANION_BANGS_COLOR, LV_OPA_COVER);
-    art_layer(slot, &companion_dress, ART_PAD + COMPANION_DRESS_X,
-              ART_PAD + COMPANION_DRESS_Y, COMPANION_DRESS_COLOR, LV_OPA_COVER);
-    H.art_eye_open = art_layer(slot, &companion_eyes_open, ART_PAD + COMPANION_EYES_OPEN_X,
-                               ART_PAD + COMPANION_EYES_OPEN_Y,
+    art_layer(slot, &companion_dress, ART_PAD_X + COMPANION_DRESS_X,
+              ART_PAD_Y + COMPANION_DRESS_Y, COMPANION_DRESS_COLOR, LV_OPA_COVER);
+    art_layer(slot, &companion_hair, ART_PAD_X + COMPANION_HAIR_X,
+              ART_PAD_Y + COMPANION_HAIR_Y, COMPANION_HAIR_COLOR, LV_OPA_COVER);
+    art_layer(slot, &companion_skin, ART_PAD_X + COMPANION_SKIN_X,
+              ART_PAD_Y + COMPANION_SKIN_Y, COMPANION_SKIN_COLOR, LV_OPA_COVER);
+    art_layer(slot, &companion_apron, ART_PAD_X + COMPANION_APRON_X,
+              ART_PAD_Y + COMPANION_APRON_Y, COMPANION_APRON_COLOR, LV_OPA_COVER);
+    art_layer(slot, &companion_puzzle_l, ART_PAD_X + COMPANION_PUZZLE_L_X,
+              ART_PAD_Y + COMPANION_PUZZLE_L_Y, COMPANION_PUZZLE_L_COLOR,
+              LV_OPA_COVER);
+    art_layer(slot, &companion_puzzle_r, ART_PAD_X + COMPANION_PUZZLE_R_X,
+              ART_PAD_Y + COMPANION_PUZZLE_R_Y, COMPANION_PUZZLE_R_COLOR,
+              LV_OPA_COVER);
+    art_layer(slot, &companion_puzzle_c, ART_PAD_X + COMPANION_PUZZLE_C_X,
+              ART_PAD_Y + COMPANION_PUZZLE_C_Y, COMPANION_PUZZLE_C_COLOR,
+              LV_OPA_COVER);
+    H.art_eye_white = art_layer(slot, &companion_eyes_white,
+                                ART_PAD_X + COMPANION_EYES_WHITE_X,
+                                ART_PAD_Y + COMPANION_EYES_WHITE_Y,
+                                COMPANION_EYES_WHITE_COLOR, LV_OPA_COVER);
+    H.art_eye_open = art_layer(slot, &companion_eyes_open,
+                               ART_PAD_X + COMPANION_EYES_OPEN_X,
+                               ART_PAD_Y + COMPANION_EYES_OPEN_Y,
                                COMPANION_EYES_OPEN_COLOR, LV_OPA_COVER);
-    H.art_glint = art_layer(slot, &companion_glint, ART_PAD + COMPANION_GLINT_X,
-                            ART_PAD + COMPANION_GLINT_Y, COMPANION_GLINT_COLOR,
-                            LV_OPA_COVER);
-    H.art_eye_soft = art_layer(slot, &companion_eyes_soft, ART_PAD + COMPANION_EYES_SOFT_X,
-                               ART_PAD + COMPANION_EYES_SOFT_Y,
-                               COMPANION_EYES_SOFT_COLOR, LV_OPA_COVER);
-    H.art_mouth = art_layer(slot, &companion_mouth, ART_PAD + COMPANION_MOUTH_X,
-                            ART_PAD + COMPANION_MOUTH_Y, COMPANION_MOUTH_COLOR,
+    H.art_eye_closed = art_layer(slot, &companion_eyes_closed,
+                                 ART_PAD_X + COMPANION_EYES_CLOSED_X,
+                                 ART_PAD_Y + COMPANION_EYES_CLOSED_Y,
+                                 COMPANION_EYES_CLOSED_COLOR, LV_OPA_COVER);
+    H.art_mouth = art_layer(slot, &companion_mouth, ART_PAD_X + COMPANION_MOUTH_X,
+                            ART_PAD_Y + COMPANION_MOUTH_Y, COMPANION_MOUTH_COLOR,
                             LV_OPA_COVER);
     H.art_mouth_smile = art_layer(slot, &companion_mouth_smile,
-                                  ART_PAD + COMPANION_MOUTH_SMILE_X,
-                                  ART_PAD + COMPANION_MOUTH_SMILE_Y,
+                                  ART_PAD_X + COMPANION_MOUTH_SMILE_X,
+                                  ART_PAD_Y + COMPANION_MOUTH_SMILE_Y,
                                   COMPANION_MOUTH_SMILE_COLOR, LV_OPA_COVER);
-    H.art_blush = art_layer(slot, &companion_blush, ART_PAD + COMPANION_BLUSH_X,
-                            ART_PAD + COMPANION_BLUSH_Y, COMPANION_BLUSH_COLOR,
-                            LV_OPA_40);
+    H.art_mouth_talk = art_layer(slot, &companion_mouth_talk,
+                                 ART_PAD_X + COMPANION_MOUTH_TALK_X,
+                                 ART_PAD_Y + COMPANION_MOUTH_TALK_Y,
+                                 COMPANION_MOUTH_TALK_COLOR, LV_OPA_COVER);
+    H.art_blush = art_layer(slot, &companion_blush, ART_PAD_X + COMPANION_BLUSH_X,
+                            ART_PAD_Y + COMPANION_BLUSH_Y, COMPANION_BLUSH_COLOR,
+                            LV_OPA_60);
 }
 
 static void status_draw(lv_event_t *event) {
@@ -215,6 +241,24 @@ static void grid_draw(lv_event_t *event) {
 // ------------------------------------------------------------- animations
 static void anim_x(void *var, int32_t value) {
     lv_obj_set_x((lv_obj_t *)var, value);
+}
+
+static void anim_y(void *var, int32_t value) {
+    lv_obj_set_y((lv_obj_t *)var, value);
+}
+
+// Soft breathing: the whole character layer stack drifts 2 px down and back.
+static void breathe(lv_obj_t *object, int base_y) {
+    lv_anim_t animation;
+    lv_anim_init(&animation);
+    lv_anim_set_var(&animation, object);
+    lv_anim_set_exec_cb(&animation, anim_y);
+    lv_anim_set_values(&animation, base_y, base_y + 2);
+    lv_anim_set_duration(&animation, 1500);
+    lv_anim_set_playback_duration(&animation, 1500);
+    lv_anim_set_repeat_count(&animation, LV_ANIM_REPEAT_INFINITE);
+    lv_anim_set_path_cb(&animation, lv_anim_path_ease_in_out);
+    lv_anim_start(&animation);
 }
 
 static void slide_in(lv_obj_t *object, int from, int to) {
@@ -299,7 +343,7 @@ static void info_open(bool about) {
     lv_obj_t *card = ui_skin_card(page, 12, 56, 216, 196, SKIN_CARD, LV_OPA_90,
                                   SKIN_RADIUS_CARD);
     const char *body = about ?
-        "AI Passport 小智固件\n全新首页 · 第一版\n\n角色与场景均为程序绘制，\n不额外占用 Flash。\n\n字体：LXGW WenKai（OFL）\n\n确定 / 长按确定 返回" :
+        "AI Passport 小智固件\n全新首页 · 第二版\n\n角色插画：Wikipe-tan\n作者 Kasuga~commonswiki\n许可 CC BY-SA 3.0\n（详见 assets/licenses）\n\n字体：LXGW WenKai（OFL）\n\n确定 / 长按确定 返回" :
         "屏幕亮度、音量、休眠时间\n请在小智对话页的「菜单」中调整。\n\n重新配网、检查更新、\n小程序玩法安装同样保留在\n「菜单」里。\n\n本页为第一版入口，\n下一版会直接放进首页。";
     lv_obj_t *label = ui_skin_text(card, body, 12, 14, 192, SKIN_FONT_CAPTION, SKIN_MUTED);
     lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_LEFT, 0);
@@ -312,16 +356,20 @@ static void info_open(bool about) {
 // ---------------------------------------------------------------- pages
 static void apply_mood(void) {
     if (!H.bubble_lbl) return;
-    bool idle = H.mood == 0, listening = H.mood == 1, thinking = H.mood == 2;
-    visible(H.art_eye_open, idle || thinking);
-    visible(H.art_glint, idle || thinking);
-    visible(H.art_eye_soft, listening);
-    visible(H.art_mouth, !listening);
+    bool idle = H.mood == 0, listening = H.mood == 1;
+    bool thinking = H.mood == 2, talking = H.mood == 3;
+    bool eyes_open = idle || thinking || talking;
+    visible(H.art_eye_white, eyes_open);
+    visible(H.art_eye_open, eyes_open);
+    visible(H.art_eye_closed, listening);
+    visible(H.art_mouth, idle || thinking);
     visible(H.art_mouth_smile, listening);
+    visible(H.art_mouth_talk, talking);
     if (H.art_blush)
         lv_obj_set_style_image_recolor_opa(H.art_blush,
-            listening ? LV_OPA_60 : thinking ? LV_OPA_80 : LV_OPA_40, 0);
-    if (H.bubble_lbl) lv_label_set_text(H.bubble_lbl, mood_text[H.mood]);
+            listening ? LV_OPA_60 : talking ? LV_OPA_50 : thinking ? LV_OPA_20
+                                             : LV_OPA_40, 0);
+    lv_label_set_text(H.bubble_lbl, mood_text[H.mood]);
 }
 
 static void show_page(unsigned page) {
@@ -390,7 +438,7 @@ ui_home_action_t ui_home_key(ui_play_key_t key) {
     switch (key) {
     case UI_PLAY_DOWN: show_page(PAGE_GRID); break;
     case UI_PLAY_UP:
-        H.mood = (H.mood + 1) % 3;
+        H.mood = (H.mood + 1) % 4;
         apply_mood();
         show_toast(mood_toast[H.mood]);
         break;
@@ -405,6 +453,7 @@ ui_home_action_t ui_home_key(ui_play_key_t key) {
 static void build_heart_page(lv_obj_t *screen) {
     lv_obj_add_event_cb(screen, status_draw, LV_EVENT_DRAW_MAIN, NULL);
     build_character(screen);
+    breathe(H.char_canvas, ART_SLOT_Y);
     lv_obj_t *plate = ui_skin_card(screen, 75, 176, 90, 24, SKIN_WHITE, LV_OPA_80, 12);
     H.name_lbl = ui_skin_text(plate, "小智", 0, 4, 90, SKIN_FONT_BODY, SKIN_INK);
     lv_obj_t *bubble = ui_skin_card(screen, 122, 208, 110, 42, SKIN_WHITE, LV_OPA_70, 14);
@@ -480,6 +529,8 @@ void ui_home_close(void) {
     if (H.clock) lv_timer_delete(H.clock);
     if (H.toast_timer) lv_timer_delete(H.toast_timer);
     if (H.page) lv_obj_delete(H.page);
+    // Stop the breathing animation before its target object is deleted.
+    if (H.char_canvas) lv_anim_delete(H.char_canvas, NULL);
     // Keep one empty screen active while the home screens are deleted, so no
     // LVGL timer or draw pass ever sees a null active screen.
     if (!s_blank) s_blank = lv_obj_create(NULL);

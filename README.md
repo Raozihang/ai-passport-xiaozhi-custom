@@ -269,4 +269,6 @@ python scripts/package_firmware.py --output output/delivery --min-usb-free-bytes
 
 字体、音频来源及第三方库许可分别保存在 `assets/fonts`、`assets/licenses` 和相关 `vendor` 目录。其原始声明随源码与固件保留；字体许可不自动覆盖整个固件。项目未额外添加统一开源许可。
 
+首页角色插画为 Wikipe-tan（作者 Kasuga~commonswiki，CC BY-SA 3.0，来自 Wikimedia Commons）。来源、致谢与修改说明见 `assets/licenses/LICENSE-WIKIPE-TAN.md`；`components/ui/presentation/src/ui_companion_art.inc` 作为衍生作品同样按 CC BY-SA 3.0 发布。
+
 仓库不包含设备密钥、配网信息、产线身份台账、设备备份、运行日志、ESP-IDF SDK 或本机构建缓存。

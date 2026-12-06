@@ -89,6 +89,8 @@ int main(void) {
     assert(press(UI_PLAY_UP) == UI_HOME_NONE && ui_home_mood() == 1);
     check_label_bounds(lv_screen_active());
     assert(press(UI_PLAY_UP) == UI_HOME_NONE && ui_home_mood() == 2);
+    assert(press(UI_PLAY_UP) == UI_HOME_NONE && ui_home_mood() == 3);
+    check_label_bounds(lv_screen_active());
     assert(press(UI_PLAY_UP) == UI_HOME_NONE && ui_home_mood() == 0);
     assert(press(UI_PLAY_BACK) == UI_HOME_NONE && ui_home_page() == 0);
     assert(press(UI_PLAY_DOWN) == UI_HOME_NONE && ui_home_page() == 1);
