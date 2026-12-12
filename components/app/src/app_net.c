@@ -71,7 +71,7 @@ void app_net_resume(void) {
   xSemaphoreTake(s_call_lock, portMAX_DELAY);
   if (!s_task) {
     atomic_store(&s_cancel, false);
-    if (xTaskCreate(net_task, "app_net", 4096, NULL, 3, &s_task) != pdPASS) {
+    if (xTaskCreate(net_task, "app_net", 8192, NULL, 3, &s_task) != pdPASS) {
       s_task = NULL;
       ESP_LOGW(TAG, "background wifi task not started");
     }

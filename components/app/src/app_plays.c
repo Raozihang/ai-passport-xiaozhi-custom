@@ -1000,9 +1000,12 @@ static void worker(void *arg) {
         if (atomic_load(&active) == UI_PLAY_ADS) {
             if (ads_need_start && xiaozhi_stopped()) {
                 ads_need_start = false;
-                // The advertisement portal needs the radio exclusively.
+                // The advertisement portal needs the radio exclusively: stop
+                // the BLE radio as well so its buffers are available for AP,
+                // DNS and the portal sockets.
                 app_net_suspend();
                 xiaozhi_wifi_disconnect();
+                (void)platform_ble_voice_pause();
                 ads_started = wifi_ads_start();
                 if (ads_started && platform_lvgl_lock(100)) {
                     ads_show_view();
@@ -1015,6 +1018,7 @@ static void worker(void *arg) {
                     wifi_ads_stop();
                     ads_started = false;
                 }
+                (void)platform_ble_voice_resume();
                 if (platform_lvgl_lock(100)) {
                     exited(NULL);
                     ui_ads_close();
@@ -1026,6 +1030,7 @@ static void worker(void *arg) {
             ads_started = false;
             ads_need_start = false;
             ads_quit = false;
+            (void)platform_ble_voice_resume();
         }
         if (atomic_exchange(&abort_microphone, false)) {
             cancel_microphone();
@@ -1095,7 +1100,7 @@ static void worker(void *arg) {
             cancel_microphone();
             pause_voice_for_sleep();
             if (!xiaozhi_stopped()) continue;
-            if (ads_started) { wifi_ads_stop(); ads_started = false; }
+            if (ads_started) { wifi_ads_stop(); ads_started = false; (void)platform_ble_voice_resume(); }
             // Set the marker before the platform call: cancellation may arrive
             // either side of disabling HID, including while PREPARING (not READY).
             if (clicker_enabled) clicker_sleep_paused = true;
@@ -1137,7 +1142,7 @@ bool app_plays_init(const app_plays_config_t *config) {
     clicker_enabled = clicker_sleep_paused = false;
     queue = xQueueCreate(16, sizeof(play_event_t));
     if (!queue) return false;
-    if (xTaskCreate(worker, "plays", 4096, NULL, 4, NULL) != pdPASS) {
+    if (xTaskCreate(worker, "plays", 8192, NULL, 4, NULL) != pdPASS) {
         vQueueDelete(queue); queue = NULL; return false;
     }
     ui_game_set_result_cb(score_event, NULL);
