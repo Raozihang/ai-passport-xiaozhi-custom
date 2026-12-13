@@ -1146,7 +1146,7 @@ bool app_plays_init(const app_plays_config_t *config) {
     clicker_enabled = clicker_sleep_paused = false;
     queue = xQueueCreate(16, sizeof(play_event_t));
     if (!queue) return false;
-    if (xTaskCreate(worker, "plays", 8192, NULL, 4, NULL) != pdPASS) {
+    if (xTaskCreate(worker, "plays", 6144, NULL, 4, NULL) != pdPASS) {
         vQueueDelete(queue); queue = NULL; return false;
     }
     ui_game_set_result_cb(score_event, NULL);
