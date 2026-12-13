@@ -43,11 +43,13 @@ jobs:
           if [ "${{ github.ref_type }}" = "tag" ]; then
             VER="${GITHUB_REF_NAME#v}"
           else
-            VER="2.1.0-xiaozhi.44-custom.0"
+            VER="2.1.0-xiaozhi.52-custom.0"
           fi
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           export VER
-          python -c "import os,re,pathlib;ver=os.environ['VER'];p=pathlib.Path('CMakeLists.txt');t=p.read_text(encoding='utf-8');t2=re.sub(r'set\\(PROJECT_VER \"[^\"]*\"\\)','set(PROJECT_VER \"'+ver+'\")',t,count=1);assert t2!=t,'PROJECT_VER not found';p.write_text(t2,encoding='utf-8');print('PROJECT_VER =',ver)"
+          # tag 与文件里的版本恰好相同时，替换结果是原样：只校验 PROJECT_VER 存在，
+          # 不能把“没有变化”当成失败（否则 v2.1.0-xiaozhi.52-custom.4 这类首个 tag 会挂）。
+          python -c "import os,re,pathlib;ver=os.environ['VER'];p=pathlib.Path('CMakeLists.txt');t=p.read_text(encoding='utf-8');t2=re.sub(r'set\(PROJECT_VER \"[^\"]*\"\)','set(PROJECT_VER \"'+ver+'\")',t,count=1);assert 'set(PROJECT_VER' in t2,'PROJECT_VER not found';p.write_text(t2,encoding='utf-8');print('PROJECT_VER =',ver)"
 
       - name: Build (miniapp layout)
         shell: bash
