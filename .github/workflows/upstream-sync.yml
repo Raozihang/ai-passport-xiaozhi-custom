@@ -1,6 +1,6 @@
 name: upstream-sync
 
-# 每天定时把上游（arraylee 的小智定制固件仓库）最新 release 分支合并进本仓库 main。
+# 每天定时把上游（arraylee 的小智定制固件仓库）main 合并进本仓库 main。
 # 合并干净 → 自动 push 并派发 auto-release（→ 自动构建发版）
 # 有冲突 → 推 sync/conflict-<日期> 分支并开 issue 提醒，不自动发布。
 on:
@@ -33,13 +33,17 @@ jobs:
           git config user.name "upstream-sync[bot]"
           git config user.email "upstream-sync@users.noreply.github.com"
 
-      - name: Pick newest upstream release branch
+      - name: Pick upstream branch
         id: pick
         shell: bash
         run: |
           git remote add upstream https://github.com/arraylee/ai-passport-xiaozhi-custom.git
           git fetch upstream '+refs/heads/*:refs/remotes/upstream/*' --tags
-          BRANCH=$(git branch -r | grep -o 'upstream/release/xiaozhi-[0-9]*$' | sort -V | tail -1 | sed 's#upstream/##')
+          # 上游从 .46 起不再单开 release 分支，最新小智版本都在 main。
+          BRANCH=main
+          if ! git rev-parse --verify --quiet "upstream/$BRANCH" >/dev/null; then
+            BRANCH=$(git branch -r | grep -o 'upstream/release/xiaozhi-[0-9]*$' | sort -V | tail -1 | sed 's#upstream/##')
+          fi
           if [ -z "$BRANCH" ]; then BRANCH=main; fi
           echo "branch=$BRANCH" >> "$GITHUB_OUTPUT"
           echo "picked upstream branch: $BRANCH"
@@ -100,22 +104,42 @@ jobs:
             const branch = process.env.BRANCH || 'sync/conflict';
             const upstream = process.env.UPSTREAM || 'main';
             const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-            await github.rest.issues.create({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              title: `上游同步冲突 ${new Date().toISOString().slice(0,10)} (${upstream})`,
-              body: [
-                `自动同步上游 \`arraylee/ai-passport-xiaozhi-custom@${upstream}\` 时发生 **合并冲突**，本次没有自动发布。`,
-                '',
-                `- 冲突参考分支：\`${branch}\``,
-                `- Actions 运行记录：${runUrl}`,
-                '',
-                '本地解决：',
-                '```bash',
-                'git remote add upstream https://github.com/arraylee/ai-passport-xiaozhi-custom.git',
-                `git fetch upstream ${upstream}`,
-                `git merge upstream/${upstream}   # 解决冲突`,
-                'git push origin main',
-                '```',
-              ].join('\n'),
-            });
+            const today = new Date().toISOString().slice(0, 10);
+            const body = [
+              `自动同步上游 \`arraylee/ai-passport-xiaozhi-custom@${upstream}\` 时发生 **合并冲突**，本次没有自动发布。`,
+              '',
+              `- 冲突参考分支：\`${branch}\``,
+              `- Actions 运行记录：${runUrl}`,
+              '',
+              '本地解决：',
+              '```bash',
+              'git remote add upstream https://github.com/arraylee/ai-passport-xiaozhi-custom.git',
+              `git fetch upstream ${upstream}`,
+              `git merge upstream/${upstream}   # 解决冲突`,
+              'git push origin main',
+              '```',
+            ].join('\n');
+            try {
+              // 同一时间只保留一个冲突 issue：已有就追加评论，避免每天新建。
+              const open = await github.rest.issues.listForRepo({
+                owner: context.repo.owner, repo: context.repo.repo, state: 'open', per_page: 100,
+              });
+              const existing = open.data.find((issue) => !issue.pull_request && issue.title.startsWith('上游同步冲突'));
+              if (existing) {
+                await github.rest.issues.createComment({
+                  owner: context.repo.owner, repo: context.repo.repo, issue_number: existing.number,
+                  body: `本次（${today}）仍然冲突。\n\n${body}`,
+                });
+                await core.summary.addRaw(`已在上游同步冲突 issue #${existing.number} 追加提醒。`).write();
+              } else {
+                const created = await github.rest.issues.create({
+                  owner: context.repo.owner, repo: context.repo.repo,
+                  title: `上游同步冲突 ${today} (${upstream})`, body,
+                });
+                await core.summary.addRaw(`已创建 issue #${created.data.number}。`).write();
+              }
+            } catch (error) {
+              // 仓库关闭 Issues 或接口异常时只告警，不让同步任务变红。
+              core.warning(`无法创建冲突提醒 issue: ${error.message}`);
+              await core.summary.addRaw([`冲突提醒创建失败：${error.message}`, '', body].join('\n')).write();
+            }
