@@ -861,7 +861,11 @@ static void refresh(uint64_t now) {
     } else if (mode == UI_PLAY_XIAOZHI) {
         ui_device_preferences();
         xz_view_t view; xiaozhi_snapshot(&view);
+#if PASSPORT_XIAOZHI_EN
+        if (xz_leaving) { view.phase = XZ_CLOUD; strcpy(view.detail, "Returning, please wait..."); view.revision++; }
+#else
         if (xz_leaving) { view.phase = XZ_CLOUD; strcpy(view.detail, "正在返回玩法，请稍候"); view.revision++; }
+#endif
         ui_xiaozhi_update(&view, companion_avatar(view.avatar));
         if (view.phase == XZ_WELCOME && ui_xiaozhi_welcome_drawn()) xiaozhi_welcome_shown();
     } else if (mode == UI_PLAY_CONNECT &&

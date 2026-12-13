@@ -85,7 +85,8 @@ def verify_archive(archive_path, build_dir=None, standalone_app=None):
     elif revision:
         if not all(payload.get(name) == (ROOT / "assets/licenses" / name).read_bytes() for name in release.THEME_NOTICES):
             raise RuntimeError("主题或语言素材缺少来源和许可")
-        if not all(key in manifest for key in ("welcome_audio","farewell_audio","startup_audio")):
+        required_audio = ("startup_audio",) if manifest.get("locale") == "en" else ("welcome_audio","farewell_audio","startup_audio")
+        if not all(key in manifest for key in required_audio):
             raise RuntimeError("缺少内置录音")
     release.validate_font_license_payload(payload, payload["trae_card.bin"])
     release.validate_library_license_payload(payload)

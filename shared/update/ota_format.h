@@ -5,9 +5,15 @@
 
 // Official FoloToy community interface, kept as the compatibility fallback for
 // journals written by an older firmware that did not store an owner token.
+#if PASSPORT_XIAOZHI_EN
+#define OTA_PROJECT_PATH "/api/plays/xiaozhi-ai-chatbot"
+#define OTA_DOWNLOAD_PATH "/api/download/official/xiaozhi-ai-chatbot"
+#define OTA_HOST "ai-passport.folotoy.com"
+#else
 #define OTA_PROJECT_PATH "/api/plays/id/72"
 #define OTA_DOWNLOAD_PATH "/api/download/official/xiaozhi-ai-chatbot"
 #define OTA_HOST "ai-passport.folotoy.cn"
+#endif
 #define OTA_SITE "https://" OTA_HOST
 
 // Owner update service. The device and the resident installer both use this

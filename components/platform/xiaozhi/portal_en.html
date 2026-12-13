@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
+<title>AI PASSPORT Wi-Fi Setup</title>
+<style>
+*{box-sizing:border-box}[hidden]{display:none!important}html{color-scheme:dark}
+body{max-width:440px;margin:28px auto;padding:0 20px;background:#0e1512;color:#f3efe3;font:18px/1.6 system-ui}
+h1{font-size:27px;line-height:1.4}h2{font-size:23px;margin:0 0 8px}p{color:#c9d4cb}label{display:block;font-weight:600}
+fieldset{min-width:0;margin:22px 0 0;padding:0;border:0}legend{padding:0;font-weight:600}
+input,button{font:inherit;width:100%;min-height:48px;margin:8px 0;padding:12px;border-radius:12px;border:1px solid #637660}
+input{background:#0e1512;color:#f3efe3;font-size:18px}button{background:#bad58c;color:#0e1512;font-weight:600;cursor:pointer}
+button:disabled{opacity:.5;cursor:default}button:focus-visible,input:focus-visible{outline:3px solid #f3efe3;outline-offset:2px}
+.secondary{background:transparent;color:#d5e3d1;font-weight:500}
+#choices{display:grid;gap:10px;margin:10px 0}.network{display:flex;align-items:center;gap:12px;text-align:left;margin:0;padding:12px;border:2px solid #637660;background:#18231d;color:#f3efe3}
+.network.selected{border-color:#bad58c;background:#263722}.network::before{content:'';flex:0 0 22px;height:22px;border:2px solid #a9b9ad;border-radius:50%}.network.selected::before{border-color:#bad58c;background:#bad58c;box-shadow:inset 0 0 0 4px #18231d}
+.network-copy{min-width:0}.network-name{display:block;font-size:19px;font-weight:650;overflow-wrap:anywhere}.network-note{display:block;color:#c9d4cb;font-size:16px;font-weight:400}
+small{display:block;color:#a9b9ad;font-size:15px}#r:empty{display:none}#r{min-height:30px;color:#d8eab9}
+dialog{position:fixed;inset:auto;margin:0;top:var(--view-top,0px);left:0;width:100%;max-width:none;height:var(--view-height,100dvh);max-height:none;border:0;padding:12px;background:transparent;color:#f3efe3;overflow:hidden}
+dialog[open]{display:flex;align-items:center;justify-content:center}dialog::backdrop{background:#000b}
+.sheet{width:100%;max-width:416px;max-height:100%;overflow-y:auto;overscroll-behavior:contain;padding:22px;border:1px solid #637660;border-radius:18px;background:#18231d;box-shadow:0 16px 50px #0008}
+#ssid{margin:0 0 18px;color:#f3efe3;font-weight:650;overflow-wrap:anywhere;max-height:90px;overflow-y:auto}#hint{margin:12px 0;font-size:16px}#status{margin:12px 0;overflow-wrap:anywhere;color:#d8eab9;font-size:16px}#cancel{margin-bottom:0}
+@media(max-height:520px){dialog[open]{align-items:flex-start}.sheet{padding:16px}h2{font-size:21px}#ssid{max-height:52px;margin-bottom:10px}#hint{display:none}#status{margin:8px 0}}
+.tabs{display:flex;gap:4px;padding:4px;background:#1e2b24;border-radius:14px}.tabs button{margin:0;border:0;background:transparent;color:#b9c6bb;font-size:16px}.tabs button[aria-pressed=true]{background:#bad58c;color:#162018}
+#manual-form{margin:18px 0;padding:18px;background:#18231d;border-radius:16px;border:1px solid #415747}.tools{display:flex;align-items:center;justify-content:space-between}.tools label,.tools button{width:auto;font-size:15px;font-weight:400}.tools button{margin:0;border:0;background:transparent;color:#d8eab9}.tools input{vertical-align:middle;min-height:0;width:18px;height:18px;margin:0 6px 0 0}.network-name,#ssid{white-space:pre-wrap}
+header{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #304237;padding:4px 0 15px;color:#d5e2d5;font:600 15px/1.3 system-ui}.identity{display:flex;align-items:center;gap:9px}.signal{border-radius:8px;background:#293a28;color:#bad58c;display:grid;place-items:center;width:28px;height:28px}.band{font-size:12px;letter-spacing:.04em;color:#b8c6bd}h1{font-size:30px;letter-spacing:-.04em;margin:22px 0 15px}.tabs button{background:transparent}.tabs button[aria-pressed=true]{background:#344732;color:#dcecce}.tools button{padding:6px}.tools{margin:3px 0}#manual-name+small{margin-bottom:16px;font-size:14px}
+#scan{display:flex;align-items:center;justify-content:center;gap:7px;margin-top:18px;min-height:56px;font-size:17px}
+#scan[aria-busy=true]{opacity:1;border-color:#8ca86b;background:#263722;color:#e3f2cf}
+#scan-progress{margin:0 0 12px;text-align:center;color:#b8c6bd;font-size:14px}
+.scan-dots{display:none;align-items:center;gap:3px;height:18px;flex:0 0 15px}
+#scan[aria-busy=true] .scan-dots{display:inline-flex}
+.scan-dots i{width:3px;height:3px;border-radius:50%;background:currentColor;animation:scan-dot 1.2s ease-in-out infinite}
+.scan-dots i:nth-child(2){animation-delay:.2s}.scan-dots i:nth-child(3){animation-delay:.4s}
+@keyframes scan-dot{0%,60%,100%{opacity:.25;transform:translateY(0)}30%{opacity:1;transform:translateY(-2px)}}
+@media(prefers-reduced-motion:reduce){.scan-dots i{animation:none;opacity:1;transform:none}}
+</style>
+<header><span class="identity"><span class="signal" aria-hidden="true">◉</span>AI Passport</span><span class="band">2.4 GHz</span></header>
+<h1>Connect Wi-Fi</h1>
+<div class="tabs" role="group" aria-label="Network setup mode"><button id="near" type="button" aria-pressed="true">Nearby</button><button id="manual" type="button" aria-pressed="false">Add Manually</button></div>
+<section id="near-panel">
+<button id="scan" class="secondary" type="button" aria-describedby="scan-progress"><span id="scan-label">Rescan</span><span class="scan-dots" aria-hidden="true"><i></i><i></i><i></i></span></button>
+<small id="scan-progress" role="status" aria-live="polite" hidden>Please wait, or add a network manually.</small>
+<fieldset id="networks" aria-describedby="r" disabled><legend>Wi-Fi Networks</legend><div id="choices" aria-busy="true"></div></fieldset>
+<button id="resume" type="button" hidden>View Selected Network</button>
+</section>
+<form id="manual-form" hidden novalidate>
+<label for="manual-name">Network Name (SSID)</label><input id="manual-name" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Enter exact Wi-Fi name"><small>Works for hidden networks too. Match capitalization and spaces.</small>
+<label id="manual-pw" for="manual-pass">Wi-Fi Password<input id="manual-pass" type="password" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+<div class="tools"><label><input id="manual-open" type="checkbox">No password</label><button id="show-pass" type="button" aria-pressed="false">Show password</button></div>
+<button id="manual-connect" type="submit">Connect</button></form>
+<button type="button" id="manual-check" class="secondary" hidden>Check Status</button>
+<p id="r" role="status" aria-live="polite"></p>
+<small>Saves up to 5 recent Wi-Fi networks (home, office, phone hotspot) and reconnects automatically. Passwords stay only on this device. Press a key to wake if the card sleeps.</small>
+<dialog id="prompt" aria-labelledby="title" aria-describedby="ssid hint">
+<div class="sheet">
+<h2 id="title">Connect Wi-Fi</h2><p id="ssid"></p>
+<form id="f" novalidate>
+<label id="pw" for="p">Wi-Fi Password<input id="p" type="password" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Enter Wi-Fi password"></label>
+<p id="hint"></p>
+<button id="connect" type="submit">Connect</button>
+</form>
+<p id="status" role="status" aria-live="polite"></p>
+<button id="check" class="secondary" type="button" hidden>Check Status</button>
+<button id="cancel" class="secondary" type="button">Back to List</button>
+</div></dialog>
+<script>
+const form=document.getElementById('f'),networkField=document.getElementById('networks'),networkList=document.getElementById('choices'),password=document.getElementById('p'),passwordField=document.getElementById('pw'),scan=document.getElementById('scan'),connect=document.getElementById('connect'),result=document.getElementById('r'),prompt=document.getElementById('prompt'),ssid=document.getElementById('ssid'),hint=document.getElementById('hint'),status=document.getElementById('status'),cancel=document.getElementById('cancel'),resume=document.getElementById('resume'),check=document.getElementById('check');
+let networks=[],networkChoices=[],selectedId='',scanning=false,attempt=false,connected=false,uncertain=false,generation=0,pollTimer,failures=0,started=0;
+const byId=id=>document.getElementById(id),manualForm=byId('manual-form'),nameInput=byId('manual-name'),manualPass=byId('manual-pass'),openNet=byId('manual-open'),near=byId('near'),manual=byId('manual'),reveal=byId('show-pass');
+let hand=false;
+function mode(next){
+ if(attempt||connected)return;
+ hand=next;near.setAttribute('aria-pressed',String(!hand));manual.setAttribute('aria-pressed',String(hand));
+ byId('near-panel').hidden=hand;manualForm.hidden=!hand;
+ message(hand||scanning?'':'Select a nearby 2.4 GHz Wi-Fi network.');selection();
+ if(hand)nameInput.focus();
+}
+near.onclick=()=>mode(false);manual.onclick=()=>mode(true);openNet.onchange=()=>{if(openNet.checked)manualPass.value='';selection();};
+reveal.onclick=()=>{const show=manualPass.type==='password';manualPass.type=show?'text':'password';reveal.setAttribute('aria-pressed',String(show));reveal.textContent=show?'Hide password':'Show password';};
+function message(text){result.textContent=text;status.textContent=text;}
+function selected(){return networks.find(n=>n.id===selectedId);}
+function selection(){
+ const n=selected(),locked=scanning||attempt||connected;
+ for(const choice of networkChoices){const on=choice.id===selectedId;choice.button.classList.toggle('selected',on);choice.button.setAttribute('aria-pressed',String(on));choice.button.disabled=locked;}
+ passwordField.hidden=!n||!n.secure;password.disabled=locked||!n||!n.secure;password.required=!!n&&n.secure;
+ networkField.hidden=!networks.length;networkField.disabled=locked||!networks.length;networkList.setAttribute('aria-busy',String(scanning));scan.disabled=locked;connect.disabled=locked||!n;
+ byId('scan-progress').hidden=!scanning;scan.setAttribute('aria-busy',String(scanning));byId('scan-label').textContent=scanning?'Scanning nearby 2.4G Wi-Fi':'Rescan';
+ resume.hidden=!n||prompt.open;check.hidden=!uncertain;check.disabled=false;
+ near.disabled=manual.disabled=attempt||connected;
+ nameInput.disabled=openNet.disabled=byId('manual-connect').disabled=attempt||connected;
+ manualPass.disabled=attempt||connected||openNet.checked;byId('manual-pw').hidden=reveal.hidden=openNet.checked;byId('manual-check').hidden=!hand||!uncertain;
+}
+function openPrompt(){
+ const n=selected();if(!n)return;ssid.textContent=n.ssid;hint.textContent=n.secure?'Enter your router Wi-Fi password.':'Open network — tap Connect to join.';
+ if(!prompt.open)prompt.showModal();selection();if(n.secure&&!password.disabled)password.focus();else if(!connect.disabled)connect.focus();else cancel.focus();
+}
+prompt.onclose=selection;cancel.onclick=()=>prompt.close();resume.onclick=openPrompt;
+function showNetworks(){
+ networkList.replaceChildren();networkChoices=[];
+ for(const n of networks){
+  const button=document.createElement('button'),copy=document.createElement('span'),name=document.createElement('span'),note=document.createElement('span');
+  button.type='button';button.className='network';button.setAttribute('aria-haspopup','dialog');copy.className='network-copy';name.className='network-name';name.textContent=n.ssid;note.className='network-note';note.textContent=n.secure?'Password required':'Open network';
+  button.onclick=()=>{if(scanning||attempt||connected)return;if(selectedId!==n.id)password.value='';selectedId=n.id;message('');openPrompt();};
+  copy.append(name,note);button.append(copy);networkList.append(button);networkChoices.push({button,id:n.id});
+ }
+ selection();
+}
+async function request(url,options={}){
+ const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),8000);
+ try{return await fetch(url,{...options,cache:'no-store',signal:controller.signal});}finally{clearTimeout(timeout);}
+}
+async function refresh(force=true){
+ if(scanning||attempt||connected)return;scanning=true;const token=++generation,began=Date.now();selection();message('');
+ try{
+  let data;
+  do{
+   const response=await request(force?'/networks?refresh=1':'/networks');force=false;if(!response.ok)throw Error('scan');data=await response.json();if(token!==generation)return;
+   if(data.scanning){if(Date.now()-began>=12000)throw Error('timeout');await new Promise(resolve=>setTimeout(resolve,350));if(token!==generation)return;}
+  }while(data.scanning);
+  if(!Array.isArray(data.networks))throw Error('networks');networks=data.networks.filter(n=>n&&typeof n.id==='string'&&typeof n.ssid==='string'&&typeof n.secure==='boolean');
+  if(!selected()){selectedId='';password.value='';}showNetworks();if(!hand)message(networks.length?'Tap a Wi-Fi network to connect.':'No 2.4G Wi-Fi found. Move closer to the router and rescan.');
+ }catch(e){if(token===generation&&!hand)message('Scan failed. Stay connected to the card hotspot and tap Rescan.');}
+ finally{scanning=false;selection();}
+}
+function unknownResult(){uncertain=true;message('Connection status not confirmed yet. The hotspot may have closed — check the device screen, or reconnect to the hotspot and tap Check Status.');selection();}
+function finishFailure(error){
+ attempt=false;uncertain=false;
+ const errors={auth:'Connection failed. Check the Wi-Fi password and try again.',not_found:hand?'Network not found. Check the name, capitalization, and 2.4 GHz band.':'Selected Wi-Fi not found. Move closer to the router and try again.',timeout:'Connection timed out. Check your router and try again.',save_failed:'Could not save Wi-Fi credentials. Please try again.',unknown:'Connection failed. Check network settings and try again.'};
+ message(errors[error]||errors.unknown);selection();
+}
+async function poll(token){
+ if(token!==generation||!attempt)return;check.disabled=true;
+ try{
+  const response=await request('/wifi/status');if(!response.ok)throw Error('status');const data=await response.json();if(token!==generation)return;
+  if(!['idle','connecting','connected','failed'].includes(data.state))throw Error('state');failures=0;
+  if(data.state==='connected'){attempt=false;connected=true;uncertain=false;message('Wi-Fi connected and saved. Hotspot closing soon — check the device screen to finish XiaoZhi pairing.');selection();return;}
+  if(data.state==='failed'){finishFailure(data.error);return;}
+  if(data.state==='idle'){attempt=false;uncertain=false;message('Device is not connecting. Tap Connect to try again.');selection();return;}
+  uncertain=false;message('Connecting to Wi-Fi, please wait...');
+ }catch(e){if(token!==generation)return;if(++failures>=3){unknownResult();return;}message('Checking connection status. Keep the hotspot connected...');}
+ if(Date.now()-started>=60000){unknownResult();return;}
+ selection();pollTimer=setTimeout(()=>poll(token),1000);
+}
+check.onclick=()=>{clearTimeout(pollTimer);failures=0;started=Date.now();return poll(generation);};scan.onclick=()=>refresh(true);
+byId('manual-check').onclick=check.onclick;
+form.onsubmit=manualForm.onsubmit=async(e)=>{
+ e.preventDefault();if((!hand&&scanning)||attempt||connected)return;const n=hand?{ssid:nameInput.value,secure:!openNet.checked}:selected();if(!n)return;
+ const encoder=new TextEncoder(),bytes=encoder.encode(n.ssid).length;
+ if(hand&&(!bytes||bytes>32||n.ssid.includes('\0'))){message('Network name must be 1–32 UTF-8 bytes.');nameInput.focus();return;}
+ const pass=hand?manualPass:password;
+ const value=n.secure?pass.value:'',length=new TextEncoder().encode(value).length;
+ if(n.secure&&(length<8||length>63)){message('Password must be 8–63 bytes.');pass.focus();return;}
+ attempt=true;uncertain=false;failures=0;started=Date.now();const token=++generation;clearTimeout(pollTimer);selection();message('Sending Wi-Fi credentials...');
+ try{
+  const response=await request('/wifi',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(hand?{ssid:n.ssid,password:value}:{ssid_hex:n.id,password:value})});if(token!==generation)return;
+  if(response.status===400){attempt=false;message('Invalid network name or password format.');selection();return;}
+  if(response.status!==202&&response.status!==409){unknownResult();return;}
+ }catch(e){if(token!==generation)return;}
+ return poll(token);
+};
+function viewport(){const v=window.visualViewport;if(!v)return;prompt.style.setProperty('--view-top',v.offsetTop+'px');prompt.style.setProperty('--view-height',v.height+'px');}
+if(window.visualViewport){window.visualViewport.addEventListener('resize',viewport);window.visualViewport.addEventListener('scroll',viewport);}window.addEventListener('resize',viewport);viewport();
+refresh(false);
+</script></html>

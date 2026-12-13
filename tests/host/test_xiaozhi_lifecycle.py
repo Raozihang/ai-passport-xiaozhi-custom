@@ -8,6 +8,9 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 BOUNDARY = r'''
 #include <assert.h>
+#ifndef XZ_T
+#define XZ_T(en, zh) (zh)
+#endif
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdatomic.h>
@@ -121,6 +124,9 @@ class VoiceTaskLifecycleTest(unittest.TestCase):
         dma=(sdk/'components/mbedtls/port/aes/dma/esp_aes_dma_core.c').read_text()
         code=r'''
 #include <assert.h>
+#ifndef XZ_T
+#define XZ_T(en, zh) (zh)
+#endif
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -174,6 +180,9 @@ int main(int argc,char **argv){
 STATUS_BOUNDARY = r'''
 #include "xiaozhi.h"
 #include <assert.h>
+#ifndef XZ_T
+#define XZ_T(en, zh) (zh)
+#endif
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>

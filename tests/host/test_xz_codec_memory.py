@@ -7,6 +7,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 BOUNDARY = r'''
 #include <assert.h>
+#ifndef XZ_T
+#define XZ_T(en, zh) (zh)
+#endif
 #include <stdbool.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -151,6 +154,9 @@ class CodecMemoryTest(unittest.TestCase):
         source=(ROOT/'components/platform/xiaozhi/xiaozhi.c').read_text()
         code=r'''
 #include <assert.h>
+#ifndef XZ_T
+#define XZ_T(en, zh) (zh)
+#endif
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>

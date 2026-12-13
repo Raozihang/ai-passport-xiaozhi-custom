@@ -34,6 +34,27 @@
 static xz_config_t config;
 static xz_view_t view, working;
 static portMUX_TYPE guard = portMUX_INITIALIZER_UNLOCKED;
+// Written only by the MCP handler on the voice worker; the UI copies it under guard.
+#if PASSPORT_XIAOZHI_EN
+#define XZ_T(en, zh) (en)
+#else
+#define XZ_T(en, zh) (zh)
+#endif
+static char screen_title[sizeof view.title] = XZ_T("XiaoZhi", "小智");
+static bool set_title(const char *name) {
+  if (!xz_mcp_title_valid(name)) return false;
+  if (!strcmp(name, screen_title)) return true; // No Flash write for an unchanged name.
+  nvs_handle_t h;
+  if (nvs_open("xiaozhi", NVS_READWRITE, &h) != ESP_OK) return false;
+  bool saved = nvs_set_str(h, "title", name) == ESP_OK && nvs_commit(h) == ESP_OK;
+  nvs_close(h);
+  if (saved) {
+    taskENTER_CRITICAL(&guard);
+    strcpy(screen_title, name);
+    taskEXIT_CRITICAL(&guard);
+  }
+  return saved;
+}
 static atomic_bool running, cancel, requested_talk;
 // Foreground input can interrupt a metadata probe without ending the voice worker.
 static atomic_bool idle_probe_cancel;
@@ -171,6 +192,7 @@ static void status_origin(xz_phase_t phase, const char *detail, unsigned line) {
 void xiaozhi_snapshot(xz_view_t *out) {
   taskENTER_CRITICAL(&guard);
   *out = view;
+  memcpy(out->title, screen_title, sizeof out->title);
   taskEXIT_CRITICAL(&guard);
   out->firmware_version = XZ_CONSOLE_VERSION;
   out->update_available = xz_update_available();
@@ -183,13 +205,15 @@ bool xiaozhi_output_active(void) { return hal_audio_output_active(config.audio);
 void xiaozhi_welcome_shown(void) { atomic_store(&welcome_visible, true); }
 void xiaozhi_begin_setup(void) { atomic_store(&setup_confirmed, true); }
 bool xz_wait_for_setup(atomic_bool *stop, xz_status_fn publish) {
-  extern const uint8_t start[] asm("_binary_welcome_zh_rice_start");
-  extern const uint8_t end[] asm("_binary_welcome_zh_rice_end");
   publish(XZ_WELCOME, "");
   while (!atomic_load(&welcome_visible) && !atomic_load(&setup_confirmed) && !atomic_load(stop))
     vTaskDelay(pdMS_TO_TICKS(20));
+#if !PASSPORT_XIAOZHI_EN
+  extern const uint8_t start[] asm("_binary_welcome_zh_rice_start");
+  extern const uint8_t end[] asm("_binary_welcome_zh_rice_end");
   if (!atomic_load(stop) && !atomic_load(&setup_confirmed))
     (void)xz_play_pcm_prompt(&config, stop, &setup_confirmed, start, (size_t)(end - start));
+#endif
   while (!atomic_load(&setup_confirmed) && !atomic_load(stop)) vTaskDelay(pdMS_TO_TICKS(30));
   return !atomic_load(stop);
 }
@@ -198,9 +222,13 @@ void xiaozhi_init(const xz_config_t *c) {
   config = *c;
   nvs_handle_t h;
   uint8_t value = 0, natural = 0;
+  char saved[sizeof screen_title];
+  size_t length = sizeof saved;
   if (nvs_open("xiaozhi", NVS_READONLY, &h) == ESP_OK) {
     nvs_get_u8(h, "avatar", &value);
     nvs_get_u8(h, "natural", &natural);
+    if (nvs_get_str(h, "title", saved, &length) == ESP_OK && xz_mcp_title_valid(saved))
+      strcpy(screen_title, saved);
     nvs_close(h);
   }
   atomic_store(&avatar, value < XZ_AVATARS ? value : 0);
@@ -394,19 +422,19 @@ static const char *channel_error_text(const channel_t *c) {
   int error = atomic_load(&c->error);
   ESP_LOGW(TAG, "channel_error=%d", error);
   switch(error) {
-  case CHANNEL_MEMORY:return "语音连接内存不足\n请返回玩法后重试";
-  case CHANNEL_CONFIG:return "设备已绑定\n语音配置暂不可用，请重试";
-  case CHANNEL_TLS:return "语音安全连接未完成\n请重试";
-  case CHANNEL_AUTH:return "语音服务验证未通过\n请在控制台检查设备";
-  case CHANNEL_CONNECT_TIMEOUT:return "设备已绑定\n语音连接超时，请重试";
-  case CHANNEL_HELLO_TIMEOUT:return "设备已绑定\n语音服务回应超时，请重试";
-  case CHANNEL_HELLO_INVALID:return "语音服务参数未就绪\n请重试";
-  case CHANNEL_SUBSCRIBE:return "语音消息订阅失败\n请重试";
-  case CHANNEL_SUBSCRIBE_TIMEOUT:return "语音消息订阅超时\n请重试";
-  case CHANNEL_HELLO_SEND:return "语音握手发送失败\n请重试";
-  case CHANNEL_CONTROL_OVERFLOW:return "语音控制消息过多\n请返回玩法后重试";
-  case CHANNEL_CONTROL_PARSE:return "语音控制消息解析失败\n请重试";
-  default:return "设备已绑定\n语音连接中断，请重试";
+  case CHANNEL_MEMORY:return XZ_T("Out of voice memory\nReturn and retry", "语音连接内存不足\n请返回玩法后重试");
+  case CHANNEL_CONFIG:return XZ_T("Paired\nVoice config error, retry", "设备已绑定\n语音配置暂不可用，请重试");
+  case CHANNEL_TLS:return XZ_T("Voice TLS failed\nPlease retry", "语音安全连接未完成\n请重试");
+  case CHANNEL_AUTH:return XZ_T("Voice auth failed\nCheck device in Console", "语音服务验证未通过\n请在控制台检查设备");
+  case CHANNEL_CONNECT_TIMEOUT:return XZ_T("Paired\nVoice timeout, retry", "设备已绑定\n语音连接超时，请重试");
+  case CHANNEL_HELLO_TIMEOUT:return XZ_T("Paired\nServer timeout, retry", "设备已绑定\n语音服务回应超时，请重试");
+  case CHANNEL_HELLO_INVALID:return XZ_T("Voice params not ready\nPlease retry", "语音服务参数未就绪\n请重试");
+  case CHANNEL_SUBSCRIBE:return XZ_T("Subscribe failed\nPlease retry", "语音消息订阅失败\n请重试");
+  case CHANNEL_SUBSCRIBE_TIMEOUT:return XZ_T("Subscribe timed out\nPlease retry", "语音消息订阅超时\n请重试");
+  case CHANNEL_HELLO_SEND:return XZ_T("Handshake failed\nPlease retry", "语音握手发送失败\n请重试");
+  case CHANNEL_CONTROL_OVERFLOW:return XZ_T("Control overflow\nReturn and retry", "语音控制消息过多\n请返回玩法后重试");
+  case CHANNEL_CONTROL_PARSE:return XZ_T("Protocol parse error\nPlease retry", "语音控制消息解析失败\n请重试");
+  default:return XZ_T("Paired\nVoice dropped, retry", "设备已绑定\n语音连接中断，请重试");
   }
 }
 static void mqtt_event(void *arg, esp_event_base_t base, int32_t event,
@@ -467,7 +495,8 @@ static void handle_mcp(channel_t *c, const cJSON *j) {
   const char *session=cJSON_IsString(sid)?sid->valuestring:c->session;
   if (strlen(session)>=sizeof c->session || (c->session[0] && session[0] && strcmp(c->session,session))) return;
   xz_mcp_device_t device={xz_theme_queue_url,xz_theme_queue_reboot,xz_theme_set_dark,
-      XZ_CONSOLE_VERSION,xz_theme_address(),XZ_THEME_LIMIT,c->session[0] ? online_tool : NULL};
+      XZ_CONSOLE_VERSION,xz_theme_address(),XZ_THEME_LIMIT,c->session[0] ? online_tool : NULL,
+      screen_title,set_title};
   char *reply=xz_mcp_reply(cJSON_GetObjectItemCaseSensitive(j,"payload"),session,&config,&device);
   if (!reply || !send_text(c,reply)) xz_radio_unqueue();
   cJSON_free(reply);
@@ -679,9 +708,9 @@ static channel_t *open_session_channel(cJSON **cloud, bool cached, bool warm) {
       ESP_LOGI(TAG,"cloud_cache_saved=%d",saved);
     }
     channel_t *c=calloc(1,sizeof *c);
-    if (!c) { status(XZ_ERROR,"语音连接内存不足\n请返回玩法后重试"); return NULL; }
+    if (!c) { status(XZ_ERROR,XZ_T("Out of voice memory\nReturn and retry", "语音连接内存不足\n请返回玩法后重试")); return NULL; }
     c->udp=-1; mbedtls_aes_init(&c->aes);
-    status(warm || cached ? XZ_WAKING : XZ_CLOUD,"正在连接小智");
+    status(warm || cached ? XZ_WAKING : XZ_CLOUD,XZ_T("Connecting to XiaoZhi", "正在连接小智"));
     bool connected=open_channel(c,cloud);
     cJSON_Delete(*cloud); *cloud=NULL;
     if (connected) return c;
@@ -810,7 +839,7 @@ static bool codec_probe(void) {
   int16_t *output = NULL;
   bool ok = false;
   if (!input || !packet) {
-    status(XZ_ERROR, "语音内存不足\n请按下方「重试」"); goto done;
+    status(XZ_ERROR, XZ_T("Out of voice memory\nTap Retry below", "语音内存不足\n请按下方「重试」")); goto done;
   }
   uint32_t noise = 0x51ab19u;
   for (unsigned i = 0; i < input_samples; ++i) {
@@ -818,7 +847,7 @@ static bool codec_probe(void) {
     input[i] = (int16_t)(noise >> 16);
   }
   if (!encoder_open(&encoder)) {
-    status(XZ_ERROR, "录音内存不足\n请返回玩法后重试"); goto done;
+    status(XZ_ERROR, XZ_T("Out of mic memory\nReturn and retry", "录音内存不足\n请返回玩法后重试")); goto done;
   }
   esp_audio_enc_in_frame_t in = {.buffer = (uint8_t *)input, .len = input_samples * sizeof *input};
   esp_audio_enc_out_frame_t out = {.buffer = packet, .len = XZ_PACKET_MAX};
@@ -826,7 +855,7 @@ static bool codec_probe(void) {
   codec_metric(1, 2, result);
   if (result != ESP_AUDIO_ERR_OK || !out.encoded_bytes || out.encoded_bytes > XZ_PACKET_MAX ||
       uxTaskGetStackHighWaterMark(NULL) < XZ_CODEC_STACK_RESERVE) {
-    status(XZ_ERROR, "录音准备失败，请重试"); goto done;
+    status(XZ_ERROR, XZ_T("Mic init failed, retry", "录音准备失败，请重试")); goto done;
   }
   esp_opus_enc_close(encoder); encoder = NULL;
   free(input); input = NULL;
@@ -834,12 +863,12 @@ static bool codec_probe(void) {
   // arena once the encoder closes. The synthetic frame never needs a UDP header.
   output = media_lib_module_malloc("AUD_Codec", output_samples * sizeof *output);
   if (!output) {
-    status(XZ_ERROR, "播放内存不足\n请返回玩法后重试"); goto done;
+    status(XZ_ERROR, XZ_T("Out of audio memory\nReturn and retry", "播放内存不足\n请返回玩法后重试")); goto done;
   }
   const unsigned rates[] = {16000, 24000};
   for (unsigned i = 0; i < sizeof rates / sizeof rates[0]; ++i) {
     if (!decoder_open(rates[i], &decoder)) {
-      status(XZ_ERROR, "播放内存不足\n请返回玩法后重试"); goto done;
+      status(XZ_ERROR, XZ_T("Out of audio memory\nReturn and retry", "播放内存不足\n请返回玩法后重试")); goto done;
     }
     esp_audio_dec_in_raw_t raw = {.buffer = packet, .len = out.encoded_bytes};
     esp_audio_dec_out_frame_t frame = {.buffer = (uint8_t *)output, .len = output_samples * sizeof *output};
@@ -848,7 +877,7 @@ static bool codec_probe(void) {
     codec_metric(2, 2, result);
     if (result != ESP_AUDIO_ERR_OK || frame.decoded_size != rates[i] * 60u / 1000u * 2u ||
         uxTaskGetStackHighWaterMark(NULL) < XZ_CODEC_STACK_RESERVE) {
-      status(XZ_ERROR, "播放准备失败，请重试"); goto done;
+      status(XZ_ERROR, XZ_T("Audio init failed, retry", "播放准备失败，请重试")); goto done;
     }
     esp_opus_dec_close(decoder); decoder = NULL;
   }
@@ -872,16 +901,16 @@ static void persist_avatar(unsigned value) {
 static void finish_status(void) {
   if (working.restart_required) {
     working.stage = XZ_STAGE_DEVICE;
-    status(XZ_ERROR, "蓝牙暂不可用，请重启设备");
+    status(XZ_ERROR, XZ_T("Bluetooth error, restart", "蓝牙暂不可用，请重启设备"));
   } else if (atomic_load(&cancel)) {
     status(XZ_OFF, "");
   } else if (working.phase != XZ_ERROR && working.phase != XZ_OFF) {
     // A boundary may fail before it can publish a detailed status. Retain the
     // stage reached, and never imply that persisted Wi-Fi needs to be retyped.
-    const char *reason = working.stage == XZ_STAGE_WIFI ? "Wi-Fi 初始化失败，请重试" :
-                         working.stage == XZ_STAGE_BIND ? "设备绑定未完成，请重新获取" :
-                         working.stage == XZ_STAGE_CLOUD ? "小智服务连接失败，请重试" :
-                         "语音连接中断，请重试";
+    const char *reason = working.stage == XZ_STAGE_WIFI ? XZ_T("Wi-Fi init failed, retry", "Wi-Fi 初始化失败，请重试") :
+                         working.stage == XZ_STAGE_BIND ? XZ_T("Pairing incomplete, refresh", "设备绑定未完成，请重新获取") :
+                         working.stage == XZ_STAGE_CLOUD ? XZ_T("Server failed, retry", "小智服务连接失败，请重试") :
+                         XZ_T("Voice dropped, retry", "语音连接中断，请重试");
     status(XZ_ERROR, reason);
   }
 }
@@ -1030,7 +1059,7 @@ static session_end_t run_session(bool *wifi_up, xz_quiet_t *quiet, unsigned *mis
     xz_codec_memory_end(); // Theme installation needs the heap until reboot.
     if (!xz_wifi_online() && !xz_wifi_open(setup_requested,&cancel,status,working.hotspot,working.password)) goto finish;
     *wifi_up=true; warm=true; setup_requested=false; working.wifi_saved=true;
-    status(XZ_CLOUD,"正在下载官方主题");
+    status(XZ_CLOUD,XZ_T("Downloading theme...", "正在下载官方主题"));
     if (xz_cloud_time_ready(&cancel,status) && xz_theme_download(&cancel)) {
       persist_avatar(XZ_OFFICIAL_AVATAR);
       esp_restart();
@@ -1042,7 +1071,7 @@ static session_end_t run_session(bool *wifi_up, xz_quiet_t *quiet, unsigned *mis
   }
   if (!xz_codec_memory_begin()) {
     codec_arena_metric(0);
-    status(XZ_ERROR, "语音内存不足\n请按下方「重试」"); goto finish;
+    status(XZ_ERROR, XZ_T("Out of voice memory\nTap Retry below", "语音内存不足\n请按下方「重试」")); goto finish;
   }
   codec_memory_owned = true;
   codec_arena_metric(0);
@@ -1107,21 +1136,21 @@ static session_end_t run_session(bool *wifi_up, xz_quiet_t *quiet, unsigned *mis
   // codec's Opus scratch; header bytes remain a separate 16-byte prefix.
   opus = packet ? packet + 16 : NULL;
   if (!pcm || !packet) {
-    status(XZ_ERROR, "语音内存不足\n请按下方「重试」");
+    status(XZ_ERROR, XZ_T("Out of voice memory\nTap Retry below", "语音内存不足\n请按下方「重试」"));
     goto finish;
   }
   audio_heap_metric(0);
   // Verify both mutually exclusive codec allocations before advertising READY.
   // No microphone is acquired and no audio is captured or sent here.
   if(!encoder_open(&encoder)) {
-    status(XZ_ERROR,"录音内存不足\n请返回玩法后重试");goto finish;
+    status(XZ_ERROR,XZ_T("Out of mic memory\nReturn and retry", "录音内存不足\n请返回玩法后重试"));goto finish;
   }
   ESP_LOGI(TAG,"encoder ready heap=%u largest=%u stack_free=%u",
       (unsigned)esp_get_free_heap_size(),(unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
       (unsigned)uxTaskGetStackHighWaterMark(NULL));
   esp_opus_enc_close(encoder);encoder=NULL;
   if(!decoder_open(c->rate,&decoder)) {
-    status(XZ_ERROR,"播放内存不足\n请返回玩法后重试");goto finish;
+    status(XZ_ERROR,XZ_T("Out of audio memory\nReturn and retry", "播放内存不足\n请返回玩法后重试"));goto finish;
   }
   ESP_LOGI(TAG,"decoder ready heap=%u largest=%u stack_free=%u",
       (unsigned)esp_get_free_heap_size(),(unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
@@ -1129,9 +1158,9 @@ static session_end_t run_session(bool *wifi_up, xz_quiet_t *quiet, unsigned *mis
   esp_opus_dec_close(decoder);decoder=NULL;
   // Optional echo cancellation must not prevent ordinary voice or button
   // interruption when there is room for playback but no echo workspace.
-  if (atomic_load(&natural_interrupt)) capture = xz_capture_create();
+  if (atomic_load(&natural_interrupt)) capture = xz_capture_create_idle();
   last_action = ms(); // Provisioning/binding time is not idle conversation time.
-  status(XZ_READY, "正在准备收听");
+  status(XZ_READY, XZ_T("Getting ready to listen", "正在准备收听"));
   atomic_store(&requested_talk, true);
   ESP_LOGI(TAG, "voice ready heap=%u largest=%u",
            (unsigned)esp_get_free_heap_size(),
@@ -1199,7 +1228,7 @@ static session_end_t run_session(bool *wifi_up, xz_quiet_t *quiet, unsigned *mis
             cJSON_Delete(j);
             if (xz_radio_queued()) { outcome=SESSION_RADIO; break; }
             if (!atomic_load(&cancel) && !atomic_load(&requested_end) && atomic_load(&natural_interrupt))
-              capture=xz_capture_create();
+              capture=xz_capture_create_idle();
             codec_arena_metric(7);
             last_action=last_audio=ms();
             continue;
@@ -1233,7 +1262,7 @@ static session_end_t run_session(bool *wifi_up, xz_quiet_t *quiet, unsigned *mis
               tts_stop = tts_text = false;
               last_audio = ms();
             }
-            status(XZ_SPEAK, "正在回答你");
+            status(XZ_SPEAK, XZ_T("Replying...", "正在回答你"));
           } else if (!strcmp(state->valuestring, "stop") && working.phase == XZ_SPEAK) {
             tts_stop = true;
             last_audio = ms();
@@ -1275,7 +1304,7 @@ static session_end_t run_session(bool *wifi_up, xz_quiet_t *quiet, unsigned *mis
 #ifdef PASSPORT_TEST_SERVICES
     test_service_active=false;
     if (testing==1 && outcome==SESSION_CLOSED && working.phase!=XZ_ERROR) {
-      status(XZ_READY,"正在继续收听");atomic_store(&requested_talk,true);
+      status(XZ_READY,XZ_T("Listening again...", "正在继续收听"));atomic_store(&requested_talk,true);
     }
 #endif
     if (outcome != SESSION_CLOSED || working.phase == XZ_ERROR || atomic_load(&cancel)) break;
@@ -1286,12 +1315,12 @@ static session_end_t run_session(bool *wifi_up, xz_quiet_t *quiet, unsigned *mis
       atomic_store(&requested_interrupt, false);
     if (working.phase == XZ_THINK && atomic_exchange(&requested_interrupt, false)) {
       if (!command(c, "abort", NULL)) {
-        status(XZ_ERROR, "语音连接中断，请重试"); break;
+        status(XZ_ERROR, XZ_T("Voice dropped, retry", "语音连接中断，请重试")); break;
       }
       ignore_aborted_tts = true;
       pending_preroll = false;
       discard_reply_audio(c, packet);
-      status(XZ_READY, "正在继续收听");
+      status(XZ_READY, XZ_T("Listening again...", "正在继续收听"));
       atomic_store(&requested_talk, true);
     }
     if (working.phase == XZ_READY && atomic_exchange(&requested_talk, false)) {
@@ -1301,23 +1330,23 @@ static session_end_t run_session(bool *wifi_up, xz_quiet_t *quiet, unsigned *mis
       discard_reply_audio(c, packet);
       if (!config.audio || !config.acquire_audio ||
           !config.acquire_audio(config.user)) {
-        status(XZ_ERROR, "麦克风暂不可用，请重试");
+        status(XZ_ERROR, XZ_T("Mic unavailable, retry", "麦克风暂不可用，请重试"));
         break;
       }
       audio_owned = true;
       if (atomic_load(&cancel)) break;
       if (!encoder_open(&encoder) || !command(c, "listen", "start")) {
-        status(XZ_ERROR, "录音准备失败，请重试");
+        status(XZ_ERROR, XZ_T("Mic init failed, retry", "录音准备失败，请重试"));
         break;
       }
       encoder_measured = false;
       tts_stop = false;
       xz_quiet_begin_listening(audio_buffer);
       status(XZ_LISTEN, !capture && atomic_load(&natural_interrupt) ?
-             "聆听中 · 本轮按键打断" : "聆听中。。。");
+             XZ_T("Listening · Button Stop", "聆听中 · 本轮按键打断") : XZ_T("Listening...", "聆听中。。。"));
       if (pending_preroll) {
         if (!send_preroll(c, encoder, capture, audio_buffer->listen.samples, packet)) {
-          status(XZ_ERROR, "语音发送失败，请重试"); break;
+          status(XZ_ERROR, XZ_T("Voice send failed, retry", "语音发送失败，请重试")); break;
         }
         pending_preroll = false;
       }
@@ -1326,7 +1355,7 @@ static session_end_t run_session(bool *wifi_up, xz_quiet_t *quiet, unsigned *mis
     if (working.phase == XZ_LISTEN) {
       size_t got = 0;
       if (hal_audio_read(config.audio, audio_buffer->listen.samples, 1920, &got) != 0 || got != 1920) {
-        status(XZ_ERROR, "麦克风读取失败，请重试");
+        status(XZ_ERROR, XZ_T("Mic read failed, retry", "麦克风读取失败，请重试"));
         break;
       }
       if (atomic_load(&cancel))
@@ -1344,7 +1373,7 @@ static session_end_t run_session(bool *wifi_up, xz_quiet_t *quiet, unsigned *mis
       }
       if (result != ESP_AUDIO_ERR_OK || uxTaskGetStackHighWaterMark(NULL) < XZ_CODEC_STACK_RESERVE ||
           !send_audio(c, opus, out.encoded_bytes, packet)) {
-        status(XZ_ERROR, "语音发送失败，请重试");
+        status(XZ_ERROR, XZ_T("Voice send failed, retry", "语音发送失败，请重试"));
         break;
       }
       memset(audio_buffer->listen.samples, 0, sizeof audio_buffer->listen.samples);
@@ -1352,7 +1381,7 @@ static session_end_t run_session(bool *wifi_up, xz_quiet_t *quiet, unsigned *mis
       // UDP may arrive before TTS-start on MQTT. Keep it in the bounded socket
       // mailbox until the control channel authorizes playback.
       if (ms() - last_action > 45000) {
-        status(XZ_ERROR, "回答等待超时，请重试");
+        status(XZ_ERROR, XZ_T("Reply timed out, retry", "回答等待超时，请重试"));
         break;
       }
       vTaskDelay(pdMS_TO_TICKS(10));
@@ -1368,7 +1397,7 @@ static session_end_t run_session(bool *wifi_up, xz_quiet_t *quiet, unsigned *mis
       if (got > 0 && xz_udp_valid(packet, got, c->rx_sequence, &sequence) &&
           working.phase == XZ_SPEAK) {
         if (!audio_crypt(c, packet + 16, got - 16, packet, opus)) {
-          status(XZ_ERROR, "语音数据异常，请重试");
+          status(XZ_ERROR, XZ_T("Voice data error, retry", "语音数据异常，请重试"));
           break;
         }
         c->rx_sequence = sequence;
@@ -1376,26 +1405,33 @@ static session_end_t run_session(bool *wifi_up, xz_quiet_t *quiet, unsigned *mis
         if (!decoder) {
           if (!audio_owned) {
             if (!config.acquire_audio(config.user)) {
-              status(XZ_ERROR, "扬声器暂不可用");
+              status(XZ_ERROR, XZ_T("Speaker unavailable", "扬声器暂不可用"));
               break;
             }
             audio_owned = true;
           }
           if (hal_audio_set_sample_rate(config.audio, c->rate, 16, 1) != 0 ||
               !decoder_open(c->rate,&decoder)) {
-            status(XZ_ERROR, "播放准备失败，请重试");
+            status(XZ_ERROR, XZ_T("Audio init failed, retry", "播放准备失败，请重试"));
             break;
           }
           audio_heap_metric(1);
-          // Flush the previous DSP turn before enabling the duplex stream:
-          // its synthetic warm-up must not fill the live RX DMA queue.
-          if (capture && !xz_capture_begin(capture, c->rate)) {
-            status(XZ_ERROR, "麦克风暂不可用，请重试"); break;
+          // Allocate/reset the DSP workspace only for this active reply turn.
+          // If internal DMA SRAM is momentarily tight, degrade gracefully to
+          // button interrupt for this turn instead of aborting the session.
+          echo_owned = false;
+          if (capture) {
+            if (!xz_capture_begin(capture, c->rate)) {
+              ESP_LOGW(TAG, "aec_begin_skipped heap=%u largest=%u",
+                       (unsigned)esp_get_free_heap_size(),
+                       (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+            } else if (hal_audio_set_echo_capture(config.audio, true) != 0) {
+              xz_capture_suspend(capture);
+              status(XZ_ERROR, XZ_T("Mic unavailable, retry", "麦克风暂不可用，请重试")); break;
+            } else {
+              echo_owned = true;
+            }
           }
-          if (capture && hal_audio_set_echo_capture(config.audio, true) != 0) {
-            status(XZ_ERROR, "麦克风暂不可用，请重试"); break;
-          }
-          echo_owned = capture != NULL;
           reply_level.extra_q8 = 0;
           memset(&audio_timing, 0, sizeof audio_timing);
           capture_peak_us = decode_peak_us = 0;
@@ -1411,7 +1447,7 @@ static session_end_t run_session(bool *wifi_up, xz_quiet_t *quiet, unsigned *mis
         if (decode_us > decode_peak_us) decode_peak_us = decode_us;
         if (result != ESP_AUDIO_ERR_OK || frame.decoded_size != c->rate * 60u / 1000u * sizeof(int16_t) ||
             uxTaskGetStackHighWaterMark(NULL) < XZ_CODEC_STACK_RESERVE) {
-          status(XZ_ERROR, "播放数据异常，请重试");
+          status(XZ_ERROR, XZ_T("Audio decode error, retry", "播放数据异常，请重试"));
           break;
         }
         unsigned volume = config.get_volume ? config.get_volume(config.user) : 0;
@@ -1431,11 +1467,11 @@ static session_end_t run_session(bool *wifi_up, xz_quiet_t *quiet, unsigned *mis
           if (audio_timing.writes != UINT32_MAX) ++audio_timing.writes;
           audio_timing.pending = true;
           if (write_result != 0 || done != bytes) {
-            status(XZ_ERROR, "扬声器播放失败，请重试"); break;
+            status(XZ_ERROR, XZ_T("Speaker write failed, retry", "扬声器播放失败，请重试")); break;
           }
           written += done;
           if (echo_owned && !capture_reply(capture, c->rate, done / sizeof(int16_t), &capture_peak_us)) {
-            status(XZ_ERROR, "麦克风读取失败，请重试"); break;
+            status(XZ_ERROR, XZ_T("Mic read failed, retry", "麦克风读取失败，请重试")); break;
           }
         }
         if (working.phase == XZ_ERROR) break;
@@ -1447,7 +1483,7 @@ static session_end_t run_session(bool *wifi_up, xz_quiet_t *quiet, unsigned *mis
       } else if (decoder && echo_owned && working.phase == XZ_SPEAK) {
         /* No UDP does not mean no sound: consume DMA tail and live microphone. */
         if (!capture_reply(capture, c->rate, HAL_AUDIO_DUPLEX_FRAMES, &capture_peak_us)) {
-          status(XZ_ERROR, "麦克风读取失败，请重试"); break;
+          status(XZ_ERROR, XZ_T("Mic read failed, retry", "麦克风读取失败，请重试")); break;
         }
       } else if (decoder && got <= 0) {
         // Button mode has no microphone read to pace an empty UDP mailbox.
@@ -1463,11 +1499,12 @@ static session_end_t run_session(bool *wifi_up, xz_quiet_t *quiet, unsigned *mis
         int stopped = audio_owned ? hal_audio_set_echo_capture(config.audio, false) : 0;
         echo_owned = false;
         audio_timing_report(capture, capture_peak_us, decode_peak_us);
+        xz_capture_suspend(capture);
         if (decoder) { codec_metric(2, 4, 0); esp_opus_dec_close(decoder); decoder = NULL; }
         if (audio_owned) config.release_audio(config.user);
         audio_owned = false;
         if (stopped || !command(c, "abort", NULL)) {
-          status(XZ_ERROR, "语音连接中断，请重试"); break;
+          status(XZ_ERROR, XZ_T("Voice dropped, retry", "语音连接中断，请重试")); break;
         }
         ignore_aborted_tts = true;
         pending_preroll = !button_interrupt;
@@ -1476,7 +1513,7 @@ static session_end_t run_session(bool *wifi_up, xz_quiet_t *quiet, unsigned *mis
         else ESP_LOGI(TAG, "barge-in aec_peak_us=%u heap=%u stack_free=%u",
                       (unsigned)capture_peak_us, (unsigned)esp_get_free_heap_size(),
                       (unsigned)uxTaskGetStackHighWaterMark(NULL));
-        status(XZ_READY, "正在继续收听");
+        status(XZ_READY, XZ_T("Listening again...", "正在继续收听"));
         atomic_store(&requested_talk, true);
         continue;
       }
@@ -1490,7 +1527,7 @@ static session_end_t run_session(bool *wifi_up, xz_quiet_t *quiet, unsigned *mis
         ESP_LOGI(TAG, "tts received=%u valid=%u written=%u",
                  (unsigned)tts_received, (unsigned)tts_valid, (unsigned)tts_written);
         if (!tts_written && tts_received) {
-          status(XZ_ERROR, "未收到语音回复，请重试");
+          status(XZ_ERROR, XZ_T("No voice reply, retry", "未收到语音回复，请重试"));
           break;
         }
         // The service can finish a cancelled or empty reply without any UDP
@@ -1508,7 +1545,8 @@ static session_end_t run_session(bool *wifi_up, xz_quiet_t *quiet, unsigned *mis
           int stopped = hal_audio_set_echo_capture(config.audio, false);
           echo_owned = false;
           audio_timing_report(capture, capture_peak_us, decode_peak_us);
-          if (stopped) { status(XZ_ERROR, "麦克风暂不可用，请重试"); break; }
+          xz_capture_suspend(capture);
+          if (stopped) { status(XZ_ERROR, XZ_T("Mic unavailable, retry", "麦克风暂不可用，请重试")); break; }
           if (had_echo) ESP_LOGI(TAG, "aec peak_us=%u heap=%u stack_free=%u",
                    (unsigned)capture_peak_us, (unsigned)esp_get_free_heap_size(),
                    (unsigned)uxTaskGetStackHighWaterMark(NULL));
@@ -1519,7 +1557,7 @@ static session_end_t run_session(bool *wifi_up, xz_quiet_t *quiet, unsigned *mis
         }
         // The tail grace exceeds all seven120-frame I2S DMA buffers (52.5ms at16k).
         // Do not reopen capture while reply audio is pending.
-        status(XZ_READY, "正在继续收听");
+        status(XZ_READY, XZ_T("Listening again...", "正在继续收听"));
         atomic_store(&requested_talk, true);
       }
     }
@@ -1529,7 +1567,7 @@ static session_end_t run_session(bool *wifi_up, xz_quiet_t *quiet, unsigned *mis
       // The voice worker will release the old channel, reopen Wi-Fi and try
       // the saved profiles. An explicit End still parks the conversation.
       outcome = SESSION_RENEW;
-      status(XZ_WAKING, "正在连接已保存的 Wi-Fi");
+      status(XZ_WAKING, XZ_T("Connecting saved Wi-Fi", "正在连接已保存的 Wi-Fi"));
     } else if (working.phase != XZ_ERROR) {
       status(XZ_ERROR, channel_error_text(c));
     }
@@ -1560,7 +1598,7 @@ finish:
   if (codec_memory_owned) {
     codec_arena_metric(9);
     if (outcome == SESSION_RADIO && !xz_codec_memory_network_only()) {
-      status(XZ_ERROR, "电台准备失败，请重试");
+      status(XZ_ERROR, XZ_T("Radio init failed, retry", "电台准备失败，请重试"));
       outcome = SESSION_CLOSED;
     }
     if (outcome != SESSION_RADIO &&
@@ -1586,16 +1624,20 @@ unsigned xiaozhi_play_startup_sound(void) {
 }
 
 static size_t play_farewell_prompt(void) {
+#if PASSPORT_XIAOZHI_EN
+  return 1;
+#else
   extern const uint8_t bye_start[] asm("_binary_farewell_zh_adpcm_start");
   extern const uint8_t bye_end[] asm("_binary_farewell_zh_adpcm_end");
   return xz_play_prompt(&config, &cancel, &requested_end, bye_start, (size_t)(bye_end - bye_start));
+#endif
 }
 
 static void wait_for_talk(const char *text) {
   atomic_store(&requested_resume, false);
   atomic_store(&requested_interrupt, false);
   xz_wifi_idle_power(true);
-  const char *offline = "Wi-Fi 暂时断开，正在自动重连";
+  const char *offline = XZ_T("Wi-Fi dropped, reconnecting...", "Wi-Fi 暂时断开，正在自动重连");
   bool was_online = xz_wifi_online();
   working.reconnecting_wifi = !was_online;
   if (!was_online) xz_wifi_standby_reconnect();
@@ -1628,7 +1670,7 @@ static void wait_for_talk(const char *text) {
   }
   if (!atomic_load(&cancel)) {
     atomic_store(&requested_end, false);
-    status(XZ_WAKING, "正在开始对话");
+    status(XZ_WAKING, XZ_T("Starting chat...", "正在开始对话"));
   }
 }
 // Streams one station/track through the existing radio player. The caller
@@ -1685,7 +1727,7 @@ static void play_music(unsigned track, const char **idle_text) {
 }
 static void run_voice(bool *wifi_up, bool *codecs_checked, bool *parked) {
   xz_theme_boot();
-  if (*parked) wait_for_talk("按对话开始聊天");
+  if (*parked) wait_for_talk(XZ_T("Press Chat to talk", "按对话开始聊天"));
   unsigned rapid_closes = 0, missing_replies = 0;
   xz_quiet_t quiet = {0};
   while (!atomic_load(&cancel)) {
@@ -1699,7 +1741,7 @@ static void run_voice(bool *wifi_up, bool *codecs_checked, bool *parked) {
       reason = SESSION_PARK;
     }
     if (reason == SESSION_CLOSED) break;
-    const char *idle_text = reason==SESSION_THEME_FAILED?xz_theme_last_error():"按对话开始聊天";
+    const char *idle_text = reason==SESSION_THEME_FAILED?xz_theme_last_error():XZ_T("Press Chat to talk", "按对话开始聊天");
     // Closing a cloud stream does not end our listening window. Only a peer
     // that repeatedly closes immediately enters the recoverable network state.
     if (reason == SESSION_RADIO) {
@@ -1718,25 +1760,25 @@ static void run_voice(bool *wifi_up, bool *codecs_checked, bool *parked) {
     } else if (reason == SESSION_AUDIO_LOST) {
       if (++missing_replies <= 1) {
         ESP_LOGI(TAG,"audio_channel_recovery=1");
-        status(XZ_WAKING,"语音连接恢复中");
+        status(XZ_WAKING,XZ_T("Reconnecting voice...", "语音连接恢复中"));
         continue;
       }
-      idle_text="语音暂未收到，按对话重试";
+      idle_text=XZ_T("No reply yet, press Chat", "语音暂未收到，按对话重试");
     } else if (reason == SESSION_RENEW) {
       rapid_closes = ms() - session_at < 3000 ? rapid_closes + 1 : 0;
       if (rapid_closes < 3) {
-        status(XZ_WAKING, "正在继续聆听");
+        status(XZ_WAKING, XZ_T("Listening again...", "正在继续聆听"));
         continue;
       }
-      idle_text = "语音连接未完成，按对话再试";
+      idle_text = XZ_T("Voice ended, press Chat", "语音连接未完成，按对话再试");
     } else if (reason == SESSION_QUIET_BYE || reason == SESSION_INTENT_BYE) {
-      status(XZ_FAREWELL, "拜拜");
+      status(XZ_FAREWELL, XZ_T("Goodbye", "拜拜"));
       size_t played = play_farewell_prompt();
       ESP_LOGI(TAG, "farewell cause=%s quiet_ms=%u pcm_samples=%u",
                reason == SESSION_QUIET_BYE ? "quiet" : "intent",
                quiet.quiet_samples / (XZ_QUIET_RATE / 1000), (unsigned)played);
       if (atomic_load(&cancel)) break;
-      if (!played && !atomic_load(&requested_end)) idle_text = "声音暂不可用，按对话开始聊天";
+      if (!played && !atomic_load(&requested_end)) idle_text = XZ_T("Audio busy, press Chat", "声音暂不可用，按对话开始聊天");
     }
     rapid_closes = 0;
     wait_for_talk(idle_text);
@@ -1804,7 +1846,7 @@ static void restore_radio(void) {
   if (radio_owned && config.resume_radio && !config.resume_radio()) {
     working.restart_required = true;
     working.stage = XZ_STAGE_DEVICE;
-    status(XZ_ERROR, "蓝牙暂不可用，请重启设备");
+    status(XZ_ERROR, XZ_T("Bluetooth error, restart", "蓝牙暂不可用，请重启设备"));
     ESP_LOGE(TAG, "BLE restore failed; restart device");
   }
   radio_owned = false;
@@ -1851,7 +1893,7 @@ static bool start_worker(bool setup, worker_mode_t mode) {
     xiaozhi_stop();
     working.restart_required = true;
     working.stage = XZ_STAGE_DEVICE;
-    status(XZ_ERROR, "蓝牙释放失败，请重启设备");
+    status(XZ_ERROR, XZ_T("BLE release failed, restart", "蓝牙释放失败，请重启设备"));
     atomic_store(&running, false);
     return false;
   }
@@ -1867,7 +1909,7 @@ static bool start_worker(bool setup, worker_mode_t mode) {
   if (xTaskCreate(run, "xiaozhi", 27 * 1024, NULL, 6, &voice_task) != pdPASS) {
     xiaozhi_stop();
     working.stage = XZ_STAGE_DEVICE;
-    status(XZ_ERROR, "内存不足，请返回后重试");
+    status(XZ_ERROR, XZ_T("Out of memory, retry", "内存不足，请返回后重试"));
     restore_radio();
     atomic_store(&running, false);
     return false;

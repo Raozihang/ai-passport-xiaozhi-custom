@@ -4,6 +4,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#if PASSPORT_XIAOZHI_EN
+#define XZ_T(en, zh) (en)
+#else
+#define XZ_T(en, zh) (zh)
+#endif
 
 typedef struct {
   const char *city, *name, *aliases, *id;
@@ -191,11 +196,19 @@ static bool directory(const char *query) {
     return false;
   const char *hosts[] = {"de1", "fi1"};
   for (unsigned i = 0; i < 2; i++) {
+#if PASSPORT_XIAOZHI_EN
+    snprintf(url, sizeof url,
+             "https://%s.api.radio-browser.info/json/stations/"
+             "search?name=%s&codec=MP3&hidebroken=true&order=clickcount&reverse="
+             "true&limit=15",
+             hosts[i], encoded);
+#else
     snprintf(url, sizeof url,
              "https://%s.api.radio-browser.info/json/stations/"
              "search?countrycode=CN&name=%s&codec=MP3&hidebroken=true&order=clickcount&reverse="
              "true&limit=15",
              hosts[i], encoded);
+#endif
     rows_t parse = {0};
     if (xz_http_visit(url, rows, &parse) && parse.done && !parse.bad)
       return true;
@@ -224,19 +237,23 @@ static bool make_list(const char *city) {
 }
 static bool describe(char *reply, size_t cap) {
   if (!count) {
-    snprintf(reply, cap, "当前目录里没有找到可播的电台，请换个城市或台名。");
+    snprintf(reply, cap, "%s",
+             XZ_T("No playable radio stations found. Try another city or station name.",
+                  "当前目录里没有找到可播的电台，请换个城市或台名。"));
     return true;
   }
   size_t used = 0;
   for (unsigned i = page_at; i < count && i < page_at + PAGE; i++) {
-    int n = snprintf(reply + used, cap - used, "%s%u. %s", used ? "，" : "", i - page_at + 1,
-                     label(matches[i]));
+    int n = snprintf(reply + used, cap - used, "%s%u. %s", used ? XZ_T(", ", "，") : "",
+                     i - page_at + 1, label(matches[i]));
     if (n < 0 || (size_t)n >= cap - used)
       break;
     used += (size_t)n;
   }
-  snprintf(reply + used, cap - used, "。%s请用户选台，可说台名或本页序号。",
-           page_at + PAGE < count ? "还有下一页。" : "");
+  snprintf(reply + used, cap - used,
+           XZ_T(". %sAsk the user to pick a station by name or number.",
+                "。%s请用户选台，可说台名或本页序号。"),
+           page_at + PAGE < count ? XZ_T("More stations on the next page. ", "还有下一页。") : "");
   return true;
 }
 bool xz_radio_queued(void) { return queued; }
@@ -293,7 +310,7 @@ const xz_station_t *xz_radio_select(int step) {
 static bool select_at(unsigned i, char *reply, size_t cap) {
   active = i;
   queued = true;
-  snprintf(reply, cap, "即将播放%s。", label(matches[i]));
+  snprintf(reply, cap, XZ_T("Playing %s.", "即将播放%s。"), label(matches[i]));
   return true;
 }
 static bool named(const char *name, unsigned index) {
@@ -315,7 +332,7 @@ static size_t city_prefix(const char *name) {
 bool xz_radio_query(const cJSON *args, bool play, char *reply, size_t cap) {
   const char *city = xz_arg_text(args, "city"), *name = xz_arg_text(args, "station");
   if (strlen(city) >= sizeof filter || strlen(name) >= sizeof selected.name) {
-    snprintf(reply, cap, "城市或台名过长。");
+    snprintf(reply, cap, "%s", XZ_T("City or station name is too long.", "城市或台名过长。"));
     return false;
   }
   char area[sizeof filter] = {0};
@@ -346,13 +363,15 @@ bool xz_radio_query(const cJSON *args, bool play, char *reply, size_t cap) {
     if ((!*area || !strcmp(area, filter)) && choice == ord->valuedouble && choice >= 1 &&
         choice <= PAGE && page_at + (unsigned)choice <= count)
       return select_at(page_at + (unsigned)choice - 1, reply, cap);
-    snprintf(reply, cap, "请先列出这个城市的电台，再选本页的序号。");
+    snprintf(reply, cap, "%s",
+             XZ_T("List stations for a city first, then pick a number on the current page.",
+                  "请先列出这个城市的电台，再选本页的序号。"));
     return true;
   }
   if (!play || !*name || (*area && is_city(name, area))) {
     if (next && count && (!*area || !strcmp(area, filter))) {
       if (page_at + PAGE >= count) {
-        snprintf(reply, cap, "已经是最后一页。");
+        snprintf(reply, cap, "%s", XZ_T("Already on the last page.", "已经是最后一页。"));
         return true;
       }
       page_at += PAGE;
@@ -389,7 +408,10 @@ bool xz_radio_query(const cJSON *args, bool play, char *reply, size_t cap) {
     }
   }
   if (found > 1) {
-    snprintf(reply, cap, "有多个匹配的电台，请问想听哪个城市的%s？", name);
+    snprintf(reply, cap,
+             XZ_T("Multiple stations match %s. Which city would you like?",
+                  "有多个匹配的电台，请问想听哪个城市的%s？"),
+             name);
     return true;
   }
   if (!*area) {
@@ -411,9 +433,14 @@ bool xz_radio_query(const cJSON *args, bool play, char *reply, size_t cap) {
       return describe(reply, cap);
     }
   }
-  snprintf(reply, cap, "当前目录没有匹配“%s”的台，可询问某个城市有哪些电台。", name);
+  snprintf(reply, cap,
+           XZ_T("No station matching \"%s\" found. Try asking for stations in a city.",
+                "当前目录没有匹配“%s”的台，可询问某个城市有哪些电台。"),
+           name);
   return true;
 unavailable:
-  snprintf(reply, cap, "在线电台目录暂时无法访问，可点播北京或深圳的内置电台。");
+  snprintf(reply, cap, "%s",
+           XZ_T("Online radio directory is temporarily unavailable.",
+                "在线电台目录暂时无法访问，可点播北京或深圳的内置电台。"));
   return false;
 }

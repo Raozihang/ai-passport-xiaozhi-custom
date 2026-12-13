@@ -46,6 +46,9 @@ BOUNDARY = r'''
 #include "cJSON.h"
 #include "xz_protocol.h"
 #include <assert.h>
+#ifndef XZ_T
+#define XZ_T(en, zh) (zh)
+#endif
 #include <netdb.h>
 #include <stdbool.h>
 #include <stdarg.h>

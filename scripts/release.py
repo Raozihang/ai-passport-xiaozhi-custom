@@ -549,7 +549,16 @@ def write_release_artifacts(build_dir, archive_path, standalone_app_path,
     has_themes = bool(revision and int(revision[1]) >= 15)
     if has_themes:
         payload.update({name: (ROOT / "assets/licenses" / name).read_bytes() for name in THEME_NOTICES})
+    portal_gz = build_dir / "esp-idf/xiaozhi/portal.html.gz"
+    en_edition = False
+    if portal_gz.is_file():
+        import gzip
+        en_edition = b'<html lang="en">' in gzip.decompress(portal_gz.read_bytes())
+    if en_edition:
+        manifest["locale"] = "en"
     for name, notice in (("farewell", "FAREWELL-SOURCE.txt"), ("welcome", "WELCOME-SOURCE.txt"), ("startup", "BOOT-SOURCE.txt")):
+        if en_edition and name in ("farewell", "welcome"):
+            continue
         suffix, audio_format, rate = ("pcm", "PCM-S16LE", 24000) if name == "welcome" else ("adpcm", "IMA-ADPCM", 16000)
         if name == "welcome" and has_themes:
             suffix,audio_format="rice","Rice-PCM-S16LE"

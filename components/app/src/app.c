@@ -18,9 +18,12 @@
 #include "esp_mac.h"
 #include "esp_app_desc.h"
 #include "esp_ota_ops.h"
+#include "esp_flash.h"
 #include "esp_image_format.h"
 #include "esp_heap_caps.h"
 #include "esp_sleep.h"
+#include "soc/rtc_cntl_reg.h"
+#include "soc/soc.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
@@ -671,12 +674,10 @@ static void capture_orchestration_init(struct _lv_display_t *lvdisp) {
 // 1024 足够:RTTTL 是极紧凑的文本(实测整首马里奥才几百字节),原来 4096×2 是过度分配。
 #define SCORE_MAX 1024
 #define BOOT_RTTTL_KV_KEY "boot_rtttl"
-static uint8_t s_score_rx_buf[SCORE_MAX];
-static uint8_t s_score_play_buf[SCORE_MAX];
+static uint8_t *s_score_rx_buf;
+static uint8_t *s_score_play_buf;
 static int s_score_play_len;
-// 静态初始化 buf/cap:不依赖 app_run 里的 score_rx_init 执行时机,
-// 避免万一初始化未跑到导致 cap=0、任何长度都被判"超长"。
-static score_rx_t s_score_rx = { .buf = s_score_rx_buf, .cap = SCORE_MAX };
+static score_rx_t s_score_rx;
 static SemaphoreHandle_t s_music_sig;
 static SemaphoreHandle_t s_music_idle_sig;
 static SemaphoreHandle_t s_audio_owner;
@@ -709,8 +710,9 @@ static bool has_user_configured_content(void) {
 #endif
 #if PERIPH_AUDIO
     int got = 0;
-    if (s_kv && hal_kv_get(s_kv, BOOT_RTTTL_KV_KEY, s_score_play_buf,
-                           sizeof s_score_play_buf, &got) == 0 && got > 0) {
+    if (s_kv && s_score_play_buf &&
+        hal_kv_get(s_kv, BOOT_RTTTL_KV_KEY, s_score_play_buf,
+                   SCORE_MAX, &got) == 0 && got > 0) {
         audio = rtttl_validate((const char *)s_score_play_buf, got) == 0;
     }
 #endif
@@ -720,6 +722,19 @@ static bool has_user_configured_content(void) {
 }
 
 #if PERIPH_DISPLAY
+static atomic_bool s_remote_installer_pending;
+static void remote_installer_task(void *arg) {
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(150));
+    const uint32_t req[4] = { 0x4d495350u, ~0x4d495350u, 0u, ~0u };
+    if (esp_flash_erase_region(NULL, 0x6ba000u, 0x1000u) == ESP_OK &&
+        esp_flash_write(NULL, req, 0x6ba000u, sizeof req) == ESP_OK) {
+        esp_restart();
+    }
+    atomic_store(&s_remote_installer_pending, false);
+    vTaskDelete(NULL);
+}
+
 static void on_ble_connected(void *user) {
     (void)user;
     atomic_store(&s_config_connected, true);
@@ -850,6 +865,10 @@ static void on_cfg_message(uint8_t type, const uint8_t *payload, int len, void *
 #endif
 #if PERIPH_AUDIO
     if (type == CFG_MSG_SCORE) {   // RTTTL 乐谱分片
+        if (!s_score_rx.buf) {
+            notify_status(CFG_MSG_SCORE, CFG_ST_ERR_STORAGE);
+            return;
+        }
         int done = 0;
         int st = score_rx_frame(&s_score_rx, payload, len, &done);
         uint8_t ns = (st == 0) ? CFG_ST_ACK
@@ -888,6 +907,28 @@ static void on_cfg_message(uint8_t type, const uint8_t *payload, int len, void *
         return;
     }
 #endif
+    if (type == CFG_MSG_CONTROL) {
+        if (len == 0) {
+            notify_status(CFG_MSG_CONTROL, CFG_ST_ERR_SEQ);
+            return;
+        }
+        if (len != 1 || payload[0] != CFG_CTRL_ENTER_INSTALLER) {
+            notify_status(CFG_MSG_CONTROL, CFG_ST_ERR_UNSUPPORTED);
+            return;
+        }
+        if (atomic_load(&s_jpeg_upload_active) || atomic_load(&s_remote_installer_pending)) {
+            notify_status(CFG_MSG_CONTROL, CFG_ST_ERR_BUSY);
+            return;
+        }
+        atomic_store(&s_remote_installer_pending, true);
+        if (xTaskCreate(remote_installer_task, "ble_inst", 3072, NULL, 5, NULL) != pdPASS) {
+            atomic_store(&s_remote_installer_pending, false);
+            notify_status(CFG_MSG_CONTROL, CFG_ST_ERR_BUSY);
+            return;
+        }
+        notify_status(CFG_MSG_CONTROL, CFG_ST_DONE);
+        return;
+    }
     if (type != CFG_MSG_JSON) {
         ESP_LOGW(TAG, "不支持的消息类型 0x%02X", type);
         notify_status(type, CFG_ST_ERR_UNSUPPORTED);   // 未知类型也要回应,不能静默丢弃
@@ -1225,7 +1266,7 @@ static void mic_passthrough_task(void *arg) {
 // 乐谱播放任务:等信号 → RTTTL 逐音符 → 分块方波合成 → 播放。新曲通过 s_music_interrupt 抢占。
 // 方波合成缓冲放静态区(2KB),不占任务栈:放栈上会与 esp_codec_dev/i2s 驱动的
 // 调用链一起把栈撑爆(实测 4096 栈 + 栈上 block 会触发 Stack protection fault)。
-static int16_t s_music_block[1024];
+static int16_t *s_music_block;
 static void music_player_task(void *arg) {
     (void)arg;
     for (;;) {
@@ -1310,10 +1351,10 @@ static void plays_release_audio(void *user) {
 
 // 开机只播放小程序最后一次成功下发的 RTTTL。无存档或存档损坏都静默跳过。
 static void play_saved_boot_rtttl(void) {
-    if (!s_kv || !s_music_sig || !s_music_task) return;
+    if (!s_kv || !s_music_sig || !s_music_task || !s_score_play_buf) return;
     int got = 0;
     if (hal_kv_get(s_kv, BOOT_RTTTL_KV_KEY, s_score_play_buf,
-                   sizeof s_score_play_buf, &got) != 0 || got <= 0) {
+                   SCORE_MAX, &got) != 0 || got <= 0) {
         ESP_LOGI(TAG, "未配置 RTTTL 开机音乐,跳过播放");
         return;
     }
@@ -1382,7 +1423,7 @@ static bool plays_set_sleep_minutes(void *user, unsigned minutes) {
 // 播一段内置提示音。运行在 NimBLE host 任务:只做复制 + 置标志 + 给信号量,
 // **绝不能在这里合成播放** —— audio_service_play 阻塞写 I2S,会卡死 BLE 协议栈。
 static void play_tone(const char *rtttl) {
-    if (!s_music_sig || !rtttl) return;
+    if (!s_music_sig || !s_score_play_buf || !rtttl) return;
     int n = (int)strlen(rtttl);
     if (n <= 0 || n > SCORE_MAX) return;
     memcpy(s_score_play_buf, rtttl, (size_t)n);
@@ -1778,7 +1819,7 @@ static bool sleep_async_work_finished(void) {
         atomic_store(&s_jpeg_upload_active, false);
     }
 #if PERIPH_AUDIO
-    if (s_score_rx.receiving) score_rx_init(&s_score_rx, s_score_rx_buf, SCORE_MAX);
+    if (s_score_rx.receiving && s_score_rx_buf) score_rx_init(&s_score_rx, s_score_rx_buf, SCORE_MAX);
 #endif
 
     // 截图任务可能正持 LVGL 锁并等待 ACK。先唤醒取消，下一轮确认完全退栈后再关屏。
@@ -2065,12 +2106,13 @@ static int ft_fmt_audio(char *o, int n, int ret, int mag, int peak, bool *pass) 
                     ret, mag, peak, *pass ? "PASS" : "FAIL");
 }
 
-// 声学自回环:边放 1kHz 300ms 边录,测 1kHz 处能量。ret==0 说明 codec 在 I2C 上有响应,
+// 声学自回环:先用 100% 音量播放 2s 明显测试音,再边放 1kHz 300ms 边录并测能量。
+// 这样现场能直接确认扬声器出声;ret==0 说明 codec 在 I2C 上有响应,
 // 故 AUTO 里可用它的 ret 直接判 ES8311 在位,省掉一次单独的 codec 重配。
 static int ft_run_audio(int *ret, int *mag, int *peak) {
     *ret = -1; *mag = 0; *peak = 0;
 #if PERIPH_AUDIO
-    *ret = audio_service_loopback_test(&s_au, 1000, 300, peak, mag);
+    *ret = audio_service_loopback_test(&s_au, 1000, 2000, peak, mag);
 #endif
     return *ret;
 }
@@ -2316,9 +2358,15 @@ static bool st_capture_twice(int timeout_ms) {
         if (c0 != last0 || c1 != last1 || c2 != last2) {   // 进度变了才刷屏
             last0 = c0; last1 = c1; last2 = c2;
             char s0[24], s1[24], s2[24], line[96];
+#if PASSPORT_XIAOZHI_EN
+            st_seg(s0, sizeof s0, "UP", c0);
+            st_seg(s1, sizeof s1, "DN", c1);
+            st_seg(s2, sizeof s2, "OK", c2);
+#else
             st_seg(s0, sizeof s0, "上", c0);
             st_seg(s1, sizeof s1, "下", c1);
             st_seg(s2, sizeof s2, "确定", c2);
+#endif
             snprintf(line, sizeof line, "%s  %s  %s", s0, s1, s2);
             if (platform_lvgl_lock(200)) { ui_selftest_prompt(line); platform_lvgl_unlock(); }
         }
@@ -2357,7 +2405,19 @@ static void run_onboard_selftest(void) {
     char buf[128]; int w; bool p;
     // 音频回环只跑一次;I2C 的 ES8311 复用其 codec 响应(与 AT+TEST? 同口径,免二次配置)
     int a_ret, a_mag, a_peak;
+    if (platform_lvgl_lock(200)) {
+#if PASSPORT_XIAOZHI_EN
+        ui_selftest_prompt("Playing 2s max-vol test tone");
+#else
+        ui_selftest_prompt("正在播放 2 秒最大音量测试音");
+#endif
+        platform_lvgl_unlock();
+    }
     ft_run_audio(&a_ret, &a_mag, &a_peak);
+    if (platform_lvgl_lock(200)) {
+        ui_selftest_prompt("");
+        platform_lvgl_unlock();
+    }
     int es8311 = (a_ret != -1 && a_ret != -2);
 
     p = ft_line_info(buf, sizeof buf, &w);                 st_emit_row("INFO", buf, p);
@@ -2403,7 +2463,11 @@ static void run_onboard_selftest(void) {
 
     // 按键自检:上/下/确定 各按 2 遍,屏上实时显示每键进度(达标变绿 OK)
     if (platform_lvgl_lock(300)) {
+#if PASSPORT_XIAOZHI_EN
+        ui_selftest_prompt("Press 2x: UP 0/2  DN 0/2  OK 0/2");
+#else
         ui_selftest_prompt("各按两下: 上 0/2  下 0/2  确定 0/2");
+#endif
         platform_lvgl_unlock();
     }
     bool btn_ok = st_capture_twice(20000);
@@ -2725,8 +2789,12 @@ void app_run(void) {
     bool factory_mode = false;
     bool show_boot_guide = false;
 #if PERIPH_BUTTON
+    // 若常驻 Recovery 在上电时检测到确定键，会通过 RTC_CNTL_STORE0_REG 传递一次性自检标记。
+    const uint32_t factory_magic = 0x46545354u;
+    bool factory_handoff = (REG_READ(RTC_CNTL_STORE0_REG) == factory_magic);
+    if (factory_handoff) REG_WRITE(RTC_CNTL_STORE0_REG, 0);
     // 深睡唤醒时确定键可能仍被按住，不能把它误判成上电自检手势。
-    factory_mode = !woke_from_deep_sleep && (platform_button_boot_index(&board) == 2);
+    factory_mode = !woke_from_deep_sleep && (factory_handoff || platform_button_boot_index(&board) == 2);
     s_factory_mode = factory_mode;   // 置早:on_btn_raw 从第一下按键起就屏蔽业务
     if (factory_mode) ESP_LOGW(TAG, "检测到上电按住确定键 → 进入产测自检模式");
     hal_button_t *btn = platform_create_button(&board);
@@ -2896,19 +2964,32 @@ void app_run(void) {
                  (tok == pdPASS ? "OK" : "创建失败"), (unsigned)esp_get_free_heap_size());
     }
 #elif PERIPH_BLE
-    score_rx_init(&s_score_rx, s_score_rx_buf, SCORE_MAX);
-    s_music_sig = xSemaphoreCreateBinary();
-    s_music_idle_sig = xSemaphoreCreateBinary();
     s_audio_owner = xSemaphoreCreateMutex();
     atomic_store(&s_music_playing, false);
-    // 栈 4096:合成缓冲在静态区,栈只需容纳 esp_codec_dev/i2s 驱动调用链(含换采样率时的
-    // close+open 重配)。真机实测峰值约 2624B(看日志 music_st=剩余水位),留 ~1.4KB 余量。
-    BaseType_t tok = xTaskCreate(music_player_task, "music", 4096, NULL, 5, &s_music_task);
-    ESP_LOGI(TAG, "音频模式=乐谱播放; sig=%p task=%s cap=%d 空闲堆=%u",
-             (void *)s_music_sig, (tok == pdPASS ? "OK" : "创建失败"),
-             s_score_rx.cap, (unsigned)esp_get_free_heap_size());
-    if (!s_music_sig || !s_music_idle_sig)
-        ESP_LOGE(TAG, "音频信号量创建失败(堆不足),乐谱播放/休眠同步不可用");
+    if (!PASSPORT_XIAOZHI_EDITION || factory_mode) {
+        s_score_rx_buf = calloc(1, SCORE_MAX);
+        s_score_play_buf = calloc(1, SCORE_MAX);
+        s_music_block = calloc(1024, sizeof *s_music_block);
+        if (s_score_rx_buf && s_score_play_buf && s_music_block) {
+            score_rx_init(&s_score_rx, s_score_rx_buf, SCORE_MAX);
+            s_music_sig = xSemaphoreCreateBinary();
+            s_music_idle_sig = xSemaphoreCreateBinary();
+            // 栈 4096:合成缓冲不在任务栈上,栈只需容纳 esp_codec_dev/i2s 驱动调用链。
+            BaseType_t tok = (s_music_sig && s_music_idle_sig)
+                ? xTaskCreate(music_player_task, "music", 4096, NULL, 5, &s_music_task)
+                : pdFAIL;
+            ESP_LOGI(TAG, "音频模式=乐谱播放; sig=%p task=%s cap=%d 空闲堆=%u",
+                     (void *)s_music_sig, (tok == pdPASS ? "OK" : "创建失败"),
+                     s_score_rx.cap, (unsigned)esp_get_free_heap_size());
+            if (!s_music_sig || !s_music_idle_sig || tok != pdPASS)
+                ESP_LOGE(TAG, "音频信号量或任务创建失败(堆不足),乐谱播放不可用");
+        } else {
+            ESP_LOGE(TAG, "乐谱缓冲分配失败(堆不足),乐谱播放不可用");
+        }
+    } else {
+        ESP_LOGI(TAG, "小智版跳过闲置乐谱任务以保留 DMA 内存; 空闲堆=%u",
+                 (unsigned)esp_get_free_heap_size());
+    }
 #else
     ESP_LOGW(TAG, "音频已初始化但无播放路径(PERIPH_BLE=0)");
 #endif

@@ -7,6 +7,9 @@ import unittest
 ROOT=Path(__file__).resolve().parents[2]
 BOUNDARY=r'''
 #include <assert.h>
+#ifndef XZ_T
+#define XZ_T(en, zh) (zh)
+#endif
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -362,6 +365,9 @@ class CodecArenaLifecycleTest(unittest.TestCase):
   stubs=r'''
 #include "xiaozhi.h"
 #include <stdatomic.h>
+#ifndef XZ_T
+#define XZ_T(en, zh) (zh)
+#endif
 #define ESP_LOGI(...) ((void)0)
 #define ESP_LOGW(...) ((void)0)
 static xz_view_t working;

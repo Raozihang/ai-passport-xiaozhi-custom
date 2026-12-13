@@ -11,10 +11,14 @@ idf_component_register(SRCS "xz_mcp.c" "xz_weather.c" "xz_stations.c" "xz_web.c"
     PRIV_REQUIRES services esp_wifi esp_netif esp_event esp_http_client esp_http_server
         app_update bootloader_support spi_flash mqtt mbedtls esp_partition esp_system nvs_flash esp_timer esp_app_format esp_hw_support json esp_audio_codec)
 # Serve the captive portal directly from flash, without an inflate buffer on the card.
+set(portal_src "${CMAKE_CURRENT_SOURCE_DIR}/portal.html")
+if(PASSPORT_XIAOZHI_EN)
+    set(portal_src "${CMAKE_CURRENT_SOURCE_DIR}/portal_en.html")
+endif()
 set(portal_gz "${CMAKE_CURRENT_BINARY_DIR}/portal.html.gz")
 add_custom_command(OUTPUT "${portal_gz}"
-    COMMAND "${PYTHON}" -c "import gzip,pathlib,sys; pathlib.Path(sys.argv[2]).write_bytes(gzip.compress(pathlib.Path(sys.argv[1]).read_bytes(),mtime=0))" "${CMAKE_CURRENT_SOURCE_DIR}/portal.html" "${portal_gz}"
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/portal.html" VERBATIM)
+    COMMAND "${PYTHON}" -c "import gzip,pathlib,sys; pathlib.Path(sys.argv[2]).write_bytes(gzip.compress(pathlib.Path(sys.argv[1]).read_bytes(),mtime=0))" "${portal_src}" "${portal_gz}"
+    DEPENDS "${portal_src}" VERBATIM)
 target_add_binary_data(${COMPONENT_LIB} "${portal_gz}" BINARY)
 set_source_files_properties(${ECHO_SOURCES} PROPERTIES COMPILE_DEFINITIONS "FIXED_POINT;USE_KISS_FFT;EXPORT=;OS_SUPPORT_CUSTOM" COMPILE_OPTIONS "-O2;-fwrapv")
 set_source_files_properties(${VAD_SOURCES} PROPERTIES COMPILE_DEFINITIONS "WEBRTC_POSIX;NDEBUG" COMPILE_OPTIONS "-O2;-fwrapv")

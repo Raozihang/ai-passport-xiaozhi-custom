@@ -6,6 +6,9 @@ BOUNDARY=r'''
 #include "xz_network.h"
 #include "xz_protocol.h"
 #include <assert.h>
+#ifndef XZ_T
+#define XZ_T(en, zh) (zh)
+#endif
 #include <string.h>
 #include <stdio.h>
 #include <time.h>

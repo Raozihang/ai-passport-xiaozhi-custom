@@ -44,6 +44,17 @@ static bool ota_pending(ota_request_t *r){(void)r;return pending;}
 static void gpio_set_direction(int gpio,int mode){assert(!gpio&&mode==GPIO_MODE_INPUT);}
 static int gpio_get_level(int gpio){assert(!gpio);return !up;}
 static int esp_flash_write(void *d,const void *val,unsigned at,unsigned n){assert(!d&&!*(const uint32_t*)val&&at==OTA_JOURNAL+16&&n==4);handed_over=true;return 0;}
+typedef void *adc_oneshot_unit_handle_t;
+typedef struct { int unit_id; } adc_oneshot_unit_init_cfg_t;
+typedef struct { int atten, bitwidth; } adc_oneshot_chan_cfg_t;
+enum { ADC_UNIT_1 = 0, ADC_CHANNEL_0 = 0, ADC_ATTEN_DB_12 = 3, ADC_BITWIDTH_DEFAULT = 0, RTC_CNTL_STORE0_REG = 0 };
+#define REG_WRITE(r, v) ((void)(r), (void)(v))
+#define ESP_LOGI(tag, fmt, ...) ((void)(tag))
+static int adc_oneshot_new_unit(const adc_oneshot_unit_init_cfg_t *c, adc_oneshot_unit_handle_t *u){(void)c;*u=(void*)1;return ESP_OK;}
+static int adc_oneshot_config_channel(adc_oneshot_unit_handle_t u, int ch, const adc_oneshot_chan_cfg_t *c){(void)u;(void)ch;(void)c;return ESP_OK;}
+static int adc_oneshot_read(adc_oneshot_unit_handle_t u, int ch, int *raw){(void)u;(void)ch;*raw=0;return ESP_OK;}
+static int adc_oneshot_del_unit(adc_oneshot_unit_handle_t u){(void)u;return ESP_OK;}
+void factory_display_mode(void){}
 void __real_app_main(void){real++;}
 static void ota_display_mode(void){running=true;}
 static void ui_min_init(void){assert(running);}

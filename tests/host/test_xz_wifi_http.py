@@ -12,6 +12,9 @@ BOUNDARY=r'''
 #include "cJSON.h"
 #include "xz_portal.h"
 #include <stdlib.h>
+#ifndef XZ_T
+#define XZ_T(en, zh) (zh)
+#endif
 typedef int esp_err_t,esp_netif_t;
 typedef void *httpd_handle_t,*esp_event_handler_instance_t;
 typedef int httpd_err_code_t;

@@ -1,22 +1,27 @@
 #include "xz_protocol.h"
 #include <string.h>
+#if PASSPORT_XIAOZHI_EN
+#define XZ_T(en, zh) (en)
+#else
+#define XZ_T(en, zh) (zh)
+#endif
 const char *xz_display_text(const char *text) {
   if (!text) return "";
   if (strstr(text, "self.stock.") || strstr(text, "stock.get_quote") ||
-      strstr(text, "get_quote")) return "正在查询行情";
+      strstr(text, "get_quote")) return XZ_T("Checking market...", "正在查询行情");
   if (strstr(text, "self.weather.") || strstr(text, "get_forecast") ||
-      strstr(text, "weather.get_forecast")) return "正在查询天气";
+      strstr(text, "weather.get_forecast")) return XZ_T("Checking weather...", "正在查询天气");
   if (strstr(text, "self.radio.") || strstr(text, "list_stations") ||
-      strstr(text, "play_station")) return "正在查找电台";
+      strstr(text, "play_station")) return XZ_T("Finding radio...", "正在查找电台");
   // A few providers expose the call's arguments as a separate subtitle.
   const char *p = text;
   while (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t') p++;
   if (*p == '{' || *p == '[' || !strncmp(p, "```json", 7) ||
       !strncmp(p, "<tool_call", 10)) {
-    if (strstr(p, "\"security\"")) return "正在查询行情";
-    if (strstr(p, "\"city\"") && !strstr(p, "\"station\"")) return "正在查询天气";
-    if (strstr(p, "\"station\"") || strstr(p, "\"query\"")) return "正在查找电台";
-    if (strstr(p, "\"tool_calls\"") || strstr(p, "\"arguments\"")) return "正在查询";
+    if (strstr(p, "\"security\"")) return XZ_T("Checking market...", "正在查询行情");
+    if (strstr(p, "\"city\"") && !strstr(p, "\"station\"")) return XZ_T("Checking weather...", "正在查询天气");
+    if (strstr(p, "\"station\"") || strstr(p, "\"query\"")) return XZ_T("Finding radio...", "正在查找电台");
+    if (strstr(p, "\"tool_calls\"") || strstr(p, "\"arguments\"")) return XZ_T("Checking...", "正在查询");
   }
   return text;
 }
@@ -120,9 +125,9 @@ static size_t matching_prefix(const char *text, const char *const *words, size_t
 }
 #define COUNT_WORDS(a) (sizeof(a) / sizeof((a)[0]))
 static bool closing_clause(const char *text) {
-  static const char *const lead[] = {"谢谢你", "谢谢", "好吧", "好的", "好啦", "好了", "好", "小智", "嗯嗯", "嗯", "那就", "那么", "那", "今天", "咱们", "我们", "就"};
-  static const char *const acts[] = {"先聊到这里", "先聊到这儿", "聊到这里", "聊到这儿", "聊到这", "先到这里", "先到这儿", "到此为止", "先这样", "这样吧", "就这样", "我不想聊了", "不想聊了", "我先不聊了", "我先去忙了", "我该走了", "我得走了", "我先走了", "我先走啦", "我先下了", "先不聊了", "不聊了", "结束对话", "结束聊天", "下次再见", "下次再聊", "下次聊", "下次见", "明天见", "回头再聊", "回头聊", "回头见", "再会", "再见", "拜拜", "掰掰", "byebye", "bye"};
-  static const char *const tail[] = {"小智", "谢谢你", "谢谢", "好啦", "啦", "了", "吧", "哦", "啊", "哈", "喽", "咯"};
+  static const char *const lead[] = {"谢谢你", "谢谢", "好吧", "好的", "好啦", "好了", "好", "小智", "嗯嗯", "嗯", "那就", "那么", "那", "今天", "咱们", "我们", "就", "okay", "ok", "thanks", "thankyou", "alright", "well"};
+  static const char *const acts[] = {"先聊到这里", "先聊到这儿", "聊到这里", "聊到这儿", "聊到这", "先到这里", "先到这儿", "到此为止", "先这样", "这样吧", "就这样", "我不想聊了", "不想聊了", "我先不聊了", "我先去忙了", "我该走了", "我得走了", "我先走了", "我先走啦", "我先下了", "先不聊了", "不聊了", "结束对话", "结束聊天", "下次再见", "下次再聊", "下次聊", "下次见", "明天见", "回头再聊", "回头聊", "回头见", "再会", "再见", "拜拜", "掰掰", "goodbye", "seeyoulater", "seeyou", "seeya", "talklater", "talktoyoulater", "byefornow", "byebye", "bye"};
+  static const char *const tail[] = {"小智", "谢谢你", "谢谢", "好啦", "啦", "了", "吧", "哦", "啊", "哈", "喽", "咯", "xiaozhi", "thanks", "thankyou"};
   size_t n;
   while ((n = matching_prefix(text, lead, COUNT_WORDS(lead))) != 0) text += n;
   n = matching_prefix(text, acts, COUNT_WORDS(acts));

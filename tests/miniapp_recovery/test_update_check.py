@@ -12,6 +12,13 @@ BOUNDARY = r'''
 #include <stdio.h>
 #include <string.h>
 #include "xz_update_probe.h"
+#ifndef XZ_T
+#if PASSPORT_XIAOZHI_EN
+#define XZ_T(en, zh) (en)
+#else
+#define XZ_T(en, zh) (zh)
+#endif
+#endif
 typedef int esp_err_t;
 enum { ESP_OK, ESP_ERR_NOT_SUPPORTED, XZ_UPDATING, XZ_UPDATE_RESULT, XZ_INSTALLING_UPDATE };
 typedef void (*xz_status_fn)(int,const char *);

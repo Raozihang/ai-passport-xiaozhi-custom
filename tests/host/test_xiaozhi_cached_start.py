@@ -11,6 +11,9 @@ ROOT=Path(__file__).resolve().parents[2]
 BOUNDARY=r'''
 #include "xz_network.h"
 #include <assert.h>
+#ifndef XZ_T
+#define XZ_T(en, zh) (zh)
+#endif
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>

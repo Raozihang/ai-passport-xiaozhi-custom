@@ -8,6 +8,9 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 BOUNDARY = r'''
 #include <assert.h>
+#ifndef XZ_T
+#define XZ_T(en, zh) (zh)
+#endif
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdatomic.h>
@@ -30,7 +33,7 @@ static unsigned arena_begins,arena_ends;
 static bool xz_radio_queued(void){return station_queued;}
 static void codec_arena_metric(unsigned step){assert(step==6||step==7);}
 static bool echo_out_of_memory;
-static void *xz_capture_create(void){return echo_out_of_memory ? NULL : (void*)1;}
+static void *xz_capture_create_idle(void){return echo_out_of_memory ? NULL : (void*)1;}
 static unsigned mcp_seen;
 static void handle_mcp(void *c, const cJSON *j){(void)c;assert(j);mcp_seen++;}
 static int xz_emotion_index(const char *s){return !strcmp(s,"happy")?1:-1;}

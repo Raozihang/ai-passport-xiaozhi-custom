@@ -13,9 +13,10 @@ set(EXTRA_COMPONENT_DIRS
 
 # 固件版本(供 release.py 命名与 esp_app_desc 使用)。发版时按需递增。
 # 所有者 OTA 服务按字符串比较版本，后缀 -custom.N 是本仓库的发行标识。
-set(PROJECT_VER "2.1.0-xiaozhi.44-custom.2")
+set(PROJECT_VER "2.1.0-xiaozhi.52-custom.4")
 
 option(PASSPORT_MINIAPP "Build for the FoloToy mini-program Recovery installer" OFF)
+option(PASSPORT_XIAOZHI_EN "Build English-default international XiaoZhi edition" OFF)
 if(PASSPORT_MINIAPP)
     set(SDKCONFIG_DEFAULTS "sdkconfig.defaults;sdkconfig.miniapp.defaults")
 else()
@@ -23,6 +24,9 @@ else()
 endif()
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(trae_card)
+if(PASSPORT_XIAOZHI_EN)
+    idf_build_set_property(COMPILE_DEFINITIONS PASSPORT_XIAOZHI_EN=1 APPEND)
+endif()
 if(PASSPORT_MINIAPP)
     if(NOT CONFIG_PARTITION_TABLE_CUSTOM_FILENAME STREQUAL "partitions-miniapp.csv")
         message(FATAL_ERROR "The mini-program build needs a separate SDKCONFIG with partitions-miniapp.csv")

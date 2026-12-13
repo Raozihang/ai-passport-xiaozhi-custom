@@ -6,6 +6,9 @@ FAKES = r'''
 #define _POSIX_C_SOURCE 200809L
 #include "xz_wifi_profiles.h"
 #include <assert.h>
+#ifndef XZ_T
+#define XZ_T(en, zh) (zh)
+#endif
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
